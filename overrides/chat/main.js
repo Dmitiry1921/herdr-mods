@@ -36,7 +36,7 @@ import { modPanes, readDoc } from "./place.js";
 import { getDoc, hideHost, locate } from "./hostpane.js";
 import { SHORTCUTS, actionName, errors as keyErrors, keyHint, loadShortcuts, shortcuts, withKey } from "./shortcuts.js";
 import { keepKeys } from "./keymap.js";
-import { Connection, hostTerminal, readConfig, runsHost } from "./connection.js";
+import { Connection, hostTerminal, readConfig, readRegistry, runsHost } from "./connection.js";
 import { Store } from "./store.js";
 import { Timeline } from "./timeline.js";
 import { lineOf, planProgress, row, samePlan } from "./cards.js";
@@ -2230,6 +2230,7 @@ export default class HerdrChat extends View {
   ctx(t) {
     return {
       t, mono: monoFont(), expanded: this.expanded, full: this.full, cwd: this.cwd, colW: this.colW(), now: Date.now(),
+      linkBase: async () => this.store.state.cwd || this.cwd || (await readRegistry(this.chat))?.cwd,
       codeBg: t.background, line: alpha(t.border, 0.7), hover: this.hover, activity: this.activity(),
       codeView: (key) => this.codeViews.get(key)?.entity ?? null,
       toggle: (id, cx) => this.toggle(id, cx), more: (id, cx) => this.more(id, cx),

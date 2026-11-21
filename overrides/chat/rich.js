@@ -5,7 +5,7 @@
 // without blocks a message is one markdown block, as in v1.
 
 import { div, image } from "gpui-kit";
-import { appHome, exec } from "herdr";
+import { appHome, exec, home, notify } from "herdr";
 import { openUrl } from "./links.js";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { alpha, codeLine, homeRel, icon, plural, spinner } from "./util.js";
@@ -15,34 +15,34 @@ export const CODE_CAP = 30; // lines shown before "Show all N lines"
 const RENDER_MAX = 600; // lines ever built for one block (the rest: copy it)
 export const LINE_H = 19;
 
-// ygg: ссылка в ответе агента открывается и на локальный файл (картинка, схема, отчёт): системой, как двойной клик в Finder.
-// TextView сам открывает только http(s), а ссылка на /tmp/схема.png молча не делала ничего. http(s) — через Yggdrasil
-// (ссылки Loop в открытом Loop), иначе браузером.
-// base: папка чата. Агент часто даёт ссылку путём от неё (models/x.solidcraft): такой путь достраивается от base.
-// ygg: временный журнал кликов по ссылкам (data/chat/link.log), убрать после починки.
-const linkLog = (...a) => exec("sh", ["-c", 'mkdir -p "$1" && printf "%s\\n" "$2" >> "$1/link.log"', "_", `${appHome()}/data/chat`, `${new Date().toISOString()} ${a.map(String).join(" | ")}`]).catch(() => {});
-const openLink = (url, base) => {
-  linkLog("click", url, base);
+// Resolve relative targets when clicked. A restored chat may get its folder
+// from the session after its message has already been rendered.
+async function openLink(url, base) {
   if (/^https?:\/\//i.test(url)) return openUrl(url);
-  if (/^[a-z][\w+.-]*:/i.test(url) && !/^file:/i.test(url)) return exec("open", [url]).catch(() => {});
-  let p = url.replace(/^file:\/\//i, "").replace(/#.*$/, "");
-  try { p = decodeURIComponent(p); } catch {}
-  if (p.startsWith("~/")) p = `${appHome().replace(/\/\.config\/herdr-app$/, "")}/${p.slice(2)}`;
-  else if (!p.startsWith("/") && base) p = `${base.replace(/\/$/, "")}/${p.replace(/^\.\//, "")}`;
-  if (!p.startsWith("/")) return linkLog("skip", p);
-  exec("open", [p]).then((r) => linkLog("open", p, JSON.stringify(r)), (e) => linkLog("open-fail", p, e?.message ?? e));
-};
-// Текстовый виджет отдаёт в on_link_click только адреса со схемой: ссылка путём от папки чата (models/x.solidcraft)
-// рисовалась ссылкой, но клик не приходил. Такие пути до отрисовки становятся file:// с полным путём.
-const absLinks = (text, base) => text.replace(/\]\((?![a-z][\w+.-]*:|#)(<[^>]+>|[^)\s]+)\)/gi, (m, raw) => {
-  let p = raw.replace(/^<|>$/g, "");
-  if (p.startsWith("~/")) p = `${appHome().replace(/\/\.config\/herdr-app$/, "")}/${p.slice(2)}`;
-  else if (!p.startsWith("/")) { if (!base) return m; p = `${base.replace(/\/$/, "")}/${p.replace(/^\.\//, "")}`; }
-  return `](file://${encodeURI(p)})`;
-});
-export const prose = (id, text, base = null) => { const md = absLinks(text, base); if (/\]\(/.test(text)) linkLogOnce(id, base, md); return TextView.markdown(id, md).selectable(true).on_link_click((url) => openLink(url, base)); };
-const seenLog = new Set();
-const linkLogOnce = (id, base, md) => { if (seenLog.has(id)) return; seenLog.add(id); linkLog("render", id, base, (md.match(/\]\([^)]*\)/g) ?? []).join(" ")); };
+
+  try {
+    let target = url;
+    const local = /^(?:file|sandbox):/i.test(url);
+    if (local || !/^[a-z][\w+.-]*:/i.test(url)) {
+      const path = url.replace(/^(?:file:\/\/(?:localhost(?=\/))?|sandbox:)/i, "").replace(/#.*$/, "");
+      if (!path) return;
+      try { target = decodeURIComponent(path); } catch { target = path; }
+      if (target.startsWith("~/")) target = `${home()}/${target.slice(2)}`;
+      if (!target.startsWith("/")) {
+        const folder = typeof base === "function" ? await base() : base;
+        if (!folder?.startsWith("/")) throw new Error("Не удалось определить папку сессии");
+        target = `${folder.replace(/\/$/, "")}/${target}`;
+      }
+    }
+    const result = await exec("open", ["--", target]);
+    if (result.code !== 0) throw new Error(result.stderr.trim() || target);
+  } catch (error) {
+    notify({ title: "Не удалось открыть ссылку", body: error.message, level: "error" });
+  }
+}
+
+export const prose = (id, text, base = null) => TextView.markdown(id, text).selectable(true)
+  .on_link_click((url) => { void openLink(url, base); });
 
 // Markdown → the chunks drawn one TextView each, so the space between
 // paragraphs, lists, tables and headings is ours (space.js), not the
@@ -110,7 +110,7 @@ export function blocks(it, c) {
     let el;
     if (b.type === "code") el = (!b.open && c.codeView?.(key)) || codeCard(key, b.lang, b.code ?? "", b.lines, b.open, c);
     else if (b.type === "mermaid") el = mermaid(key, b, c);
-    else el = c.codeView?.(key) || markdown(`md-${it.id}-${i}`, b.text, c.cwd);
+    else el = c.codeView?.(key) || markdown(`md-${it.id}-${i}`, b.text, c.linkBase ?? c.cwd);
     // ygg: картинка, на которую агент сослался (![…](/путь.png) или [Открыть схему](/путь.png)), видна в ответе, как в Codex.
     const pics = b.type === "markdown" ? [...new Set([...(b.text ?? "").matchAll(/\]\((?:file:\/\/)?(\/[^)\s]+\.(?:png|jpe?g|gif|webp))\)/gi)].map((m) => m[1]))] : [];
     const shown = pics.map((p) => c.media?.(p)).filter(Boolean);
