@@ -2227,10 +2227,14 @@ export default class HerdrChat extends View {
     return Math.min(COL_MAX, this.width || COL_MAX) - 2 * this.pad();
   }
 
+  async linkBase() {
+    return this.store.state.cwd || this.cwd || (await readRegistry(this.chat))?.cwd;
+  }
+
   ctx(t) {
     return {
       t, mono: monoFont(), expanded: this.expanded, full: this.full, cwd: this.cwd, colW: this.colW(), now: Date.now(),
-      linkBase: async () => this.store.state.cwd || this.cwd || (await readRegistry(this.chat))?.cwd,
+      linkBase: () => this.linkBase(),
       codeBg: t.background, line: alpha(t.border, 0.7), hover: this.hover, activity: this.activity(),
       codeView: (key) => this.codeViews.get(key)?.entity ?? null,
       toggle: (id, cx) => this.toggle(id, cx), more: (id, cx) => this.more(id, cx),
