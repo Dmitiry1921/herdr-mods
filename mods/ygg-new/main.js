@@ -6,7 +6,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Popover } from "gpui-base";
-import { spaces, machines, run, exec, theme, appHome, props, closeOverlay } from "herdr";
+import { spaces, machines, run, exec, theme, appHome, props, openOverlay, closeOverlay, shared } from "herdr";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
 
@@ -75,7 +75,6 @@ export default class YggNew extends View {
   init(_p, cx) {
     const p = props() ?? {};
     this.ids = p.spaces ?? [spaces().find((s) => s.active)?.id].filter(Boolean);
-    this.where = 0; // индекс пространства проекта: Mac или сервер
     this.agent = "claude";
     this.model = 0;
     this.mode = "auto";
@@ -87,6 +86,8 @@ export default class YggNew extends View {
     this.input = InputState.new({ placeholder: "Опиши задачу для агента" });
     this.input.on("submit", (_e, cx) => this.start(cx));
     this.input.on("change", (_e, cx) => cx.notify());
+    this.projectSearch = InputState.new({ placeholder: "Найти проект" });
+    this.projectSearch.on("change", (_e, cx) => cx.notify());
     this.input.focus();
     cx.spawn(async (cx) => {
       try {
@@ -110,15 +111,47 @@ export default class YggNew extends View {
 
   models() { return this.agent === "claude" ? CLAUDE_MODELS : this.agent === "deepseek" ? DEEPSEEK_MODELS : this.codexModels; }
   spaces() { return this.sel ?? this.ids.map((id) => spaces().find((s) => s.id === id)).filter(Boolean); }
+  machine() { return this.targetMachine === undefined ? this.spaces()[0]?.machine ?? null : this.targetMachine; }
+  selectedSpace() { return this.spaces().find((s) => (s.machine ?? null) === this.machine()); }
+
+  selectProject(project, preferred = null) {
+    this.sel = preferred
+      ? [preferred, ...project.ss.filter((s) => s.name !== preferred.name || (s.machine ?? null) !== this.machine())]
+      : project.ss;
+    this.cur = { title: project.title, icon: project.icon, color: project.color };
+    this.error = null;
+  }
+
+  newProject(machine) {
+    this.projectRequest = randomBytes(12).toString("hex");
+    openOverlay({ mod: "ygg-sidebar", kind: "dialog", width: 530, height: 520,
+      props: { newProject: true, machine, projectReply: this.projectRequest } });
+  }
+
+  acceptNewProject() {
+    if (!this.projectRequest) return;
+    const result = shared("ygg.newProjectResult");
+    if (result?.request !== this.projectRequest) return;
+    this.projectRequest = null;
+    const p = result.project;
+    if (p.absent) this.known[p.name] = { folder: p.folder, machine: p.machine };
+    this.targetMachine = p.machine ?? null;
+    const match = this.projects().find((group) => group.ss.some((s) => s.name === p.name
+      && (s.machine ?? null) === this.targetMachine && s.folder === p.folder));
+    this.selectProject(match ?? { title: p.codexTitle ?? p.name, ss: [p] }, p);
+    this.worktree = false;
+  }
 
   // Проекты для списка: пространства с одним видимым именем (алиас) — один проект, как в ygg-sidebar.
   projects() {
     const conf = this.cfg.projects ?? {};
     const live = spaces();
-    const all = [...live, ...Object.entries(this.known).filter(([name]) => !live.some((x) => x.name === name))
+    const existing = [...live, ...Object.entries(this.known).filter(([name]) => !live.some((x) => x.name === name))
       .map(([name, k]) => ({ id: null, name, folder: k.folder, machine: k.machine ?? null, absent: true }))];
+    const all = [...existing, ...(shared("ygg.projectCatalog") ?? []).filter((p) =>
+      !existing.some((s) => (s.machine ?? null) === (p.machine ?? null) && s.folder?.replace(/\/$/, "") === p.folder?.replace(/\/$/, "")))];
     const by = new Map();
-    for (const s of all) { const title = conf[s.name]?.alias ?? s.name; by.set(title, [...(by.get(title) ?? []), s]); }
+    for (const s of all) { const title = conf[s.name]?.alias ?? s.codexTitle ?? s.name; by.set(title, [...(by.get(title) ?? []), s]); }
     return [...by].map(([title, ss]) => {
       ss.sort((a, b) => Number(Boolean(a.machine)) - Number(Boolean(b.machine))); // этот Mac первым
       const c = { ...ss.reduce((acc, x) => ({ ...conf[x.name], ...acc }), {}), ...conf[ss[0].name] };
@@ -144,7 +177,7 @@ export default class YggNew extends View {
   }
 
   // Чип со списком: клик открывает список, строка — значок, название, пояснение, галка у текущего.
-  picker(id, icon, text, title, items, current, pick, t, { on = false, color = null, anchor = "bottom_left", width = 460 } = {}) {
+  picker(id, icon, text, title, items, current, pick, t, { on = false, color = null, anchor = "bottom_left", width = 460, search = null, footer = null } = {}) {
     const trigger = h_flex().id(id).h(30).px(10).gap(6).items_center().rounded(8).cursor_pointer()
       .text_color(color ?? (on ? t.foreground : t.muted)).hover((s) => s.bg(t.hover).text_color(color ?? t.foreground))
       .when(this.open === id, (el) => el.bg(t.hover))
@@ -159,12 +192,17 @@ export default class YggNew extends View {
         .when(Boolean(it.tip), (el) => el.child(div().text_size(10.5).line_height("14px").text_color(it.color ?? t.dim).opacity(it.color ? 0.85 : 1).child(it.tip))))
       .when(it.key === current, (el) => el.child(svg(`${ICONS}/check.svg`).size(14).mt(2).text_color(it.color ?? BLUE))));
     return Popover.new(id).anchor(anchor).open(this.open === id)
-      .on_open_change((open, cx) => { this.open = open ? id : this.open === id ? null : this.open; cx.notify(); })
+      .on_open_change((open, cx) => {
+        this.open = open ? id : this.open === id ? null : this.open;
+        if (open && search) search.set_value("");
+        cx.notify();
+      })
       .trigger(trigger)
-      .content(v_flex().id(`${id}-list`).w(width).max_h(320).overflow_y_scroll().p(6).gap(1).rounded(12).border_1().border_color(t.border)
+      .content(v_flex().w(width).p(6).gap(3).rounded(12).border_1().border_color(t.border)
         .bg(t.popover ?? t.chrome).shadow_lg().text_color(t.foreground)
-        .child(div().px(10).pt(4).pb(4).text_size(12).text_color(t.dim).child(title))
-        .children(rows));
+        .child(search ? Input.new(search).w_full() : div().px(10).pt(4).pb(4).text_size(12).text_color(t.dim).child(title))
+        .child(v_flex().id(`${id}-list`).max_h(search ? 244 : 288).overflow_y_scroll().gap(1).children(rows))
+        .when(Boolean(footer), (el) => el.child(footer)));
   }
 
   // Диктовка с текстом по ходу речи: dictate.mjs (ffmpeg + whisper-server) пишет растущий текст в <base>.txt,
@@ -201,7 +239,7 @@ export default class YggNew extends View {
 
   async start(cx) {
     const text = this.input.value().trim();
-    const sp = this.spaces()[this.where];
+    const sp = this.selectedSpace();
     if (!text || !sp || this.busy) return;
     this.busy = true; this.error = null; cx.notify();
     const model = this.models()[this.model]?.id ?? "";
@@ -213,8 +251,10 @@ export default class YggNew extends View {
       // Проект без открытого пространства: заводим его в той же папке и на той же машине, как боковая панель.
       if (sp.absent) {
         run("space.new", { name: sp.name, folder: sp.folder, machine: sp.machine ?? "", focus: false });
-        for (let i = 0; i < 20 && !spaces().some((y) => y.name === sp.name); i++) await exec("sleep", ["0.15"]).catch(() => {}); // в модах Herdr нет setTimeout
-        const id = spaces().find((y) => y.name === sp.name)?.id;
+        const opened = () => spaces().find((y) => y.name === sp.name && (y.machine ?? null) === on
+          && y.folder?.replace(/\/$/, "") === sp.folder?.replace(/\/$/, ""));
+        for (let i = 0; i < 20 && !opened(); i++) await exec("sleep", ["0.15"]).catch(() => {}); // в модах Herdr нет setTimeout
+        const id = opened()?.id;
         if (!id) throw new Error("Не удалось открыть пространство проекта");
         Object.assign(sp, { id, absent: false });
       }
@@ -254,16 +294,31 @@ export default class YggNew extends View {
   }
 
   render() {
+    this.acceptNewProject();
     const t = theme();
     const p = this.cur;
-    const ss = this.spaces();
-    const sp = ss[this.where];
-    const state = sp?.machine ? machines().find((m) => m.name === sp.machine)?.layout ?? "loading" : "ready";
+    const sp = this.selectedSpace();
+    const machine = this.machine();
+    const hosts = machines().filter((m) => m.name);
+    const state = machine ? hosts.find((m) => m.name === machine)?.layout ?? "loading" : "ready";
     const srvColor = state === "ready" ? GREEN : state === "unavailable" ? RED : GREY;
     const models = this.models();
     const mode = this.modeOf();
     const ico = (name, color) => svg(`${ICONS}/${name}.svg`).size(15).text_color(color ?? t.muted);
-    const can = Boolean(this.input.value().trim()) && !this.busy && state !== "unavailable";
+    const can = Boolean(sp && this.input.value().trim()) && !this.busy && state !== "unavailable";
+    const query = this.projectSearch?.value().trim().toLocaleLowerCase() ?? "";
+    const projects = this.projects().flatMap((x) => {
+      const available = x.ss.filter((s) => (s.machine ?? null) === machine);
+      if (!available.length) return [];
+      const tip = available.map((s) => (s.folder ?? "").replace(/^\/(Users|home)\/[^/]+/, "~")).join(" · ");
+      if (query && !`${x.title} ${tip}`.toLocaleLowerCase().includes(query)) return [];
+      return [{ key: x.title, name: x.title, tip, project: x,
+        icon: svg(`${SIDEBAR}/${x.icon ?? "folder"}.svg`).size(16).text_color(x.color ?? t.muted) }];
+    });
+    const newProject = h_flex().id("add-project-from-session").h(36).px(10).gap(8).items_center().rounded(7)
+      .text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.open = null; this.newProject(machine); cx.notify(); })
+      .child(ico("plus")).child(machine ? "Новый проект на сервере…" : "Новый проект из папки…");
     return v_flex().size_full().bg(t.popover ?? t.chrome).p(18).gap(12).text_size(13).text_color(t.foreground)
       .child(div().text_size(20).font_medium().child("Над чем поработаем?"))
       .child(v_flex().rounded(14).border_1().border_color(t.border).bg(t.background ?? t.chrome)
@@ -293,15 +348,13 @@ export default class YggNew extends View {
             .child(this.busy ? svg("mods/workspace-chrome/spinner.svg").size(15).text_color(BLUE).spin(900)
               : svg(`${ICONS}/arrow-up.svg`).size(16).text_color(can ? (t.background ?? "#111") : t.dim)))))
       .child(h_flex().px(4).gap(2).items_center()
-        .child(this.picker("project", svg(`${SIDEBAR}/${p.icon ?? "folder"}.svg`).size(14).text_color(p.color ?? t.muted), p.title ?? sp?.name ?? "Проект", "Проект",
-          this.projects().map((x) => ({ key: x.title, icon: svg(`${SIDEBAR}/${x.icon ?? "folder"}.svg`).size(16).text_color(x.color ?? t.muted), name: x.title,
-            tip: x.ss.map((y) => (y.machine ? `${y.machine}: ${y.folder}` : (y.folder ?? "").replace(/^\/(Users|home)\/[^/]+/, "~"))).join(" · ") })), p.title ?? sp?.name,
-          (it) => { const x = this.projects().find((y) => y.title === it.key); if (!x) return; this.sel = x.ss; this.where = 0; this.cur = { title: x.title, icon: x.icon, color: x.color }; },
-          t, { on: true, width: 420 }))
-        .child(this.chip("where", sp?.machine ? svg(`${ICONS}/server.svg`).size(14).text_color(srvColor) : svg(`${ICONS}/laptop.svg`).size(14),
-          sp?.machine ?? "Этот Mac",
-          sp?.machine ? `Сервер ${sp.machine} ${state === "ready" ? "доступен" : state === "unavailable" ? "недоступен" : "подключается"}. ${ss.length > 1 ? "Клик — запустить в другом месте" : "Других мест у проекта нет"}` : `Сессия на этом Mac. ${ss.length > 1 ? "Клик — запустить на сервере" : "Других мест у проекта нет"}`,
-          () => { this.where = (this.where + 1) % Math.max(1, ss.length); }, t))
+        .child(this.picker("where", machine ? ico("server", srvColor) : ico("laptop"), machine ?? "Этот Mac", "Место запуска",
+          [{ key: null, name: "Этот Mac", icon: ico("laptop") }, ...hosts.map((host) => ({
+            key: host.name, name: `SSH · ${host.name}`, icon: ico("server", host.layout === "ready" ? GREEN : host.layout === "unavailable" ? RED : GREY),
+          }))], machine, (it) => { this.targetMachine = it.key; this.error = null; }, t, { width: 265 }))
+        .child(this.picker("project", svg(`${SIDEBAR}/${(sp ? p.icon : null) ?? "folder"}.svg`).size(14).text_color((sp ? p.color : null) ?? t.muted),
+          sp ? p.title ?? sp.name : "Выбрать проект", "Проект", projects, sp ? p.title ?? sp.name : null,
+          (it) => this.selectProject(it.project), t, { on: true, width: 420, search: this.projectSearch, footer: newProject }))
         .child(this.chip("worktree", svg(`${ICONS}/${this.worktree ? "branch" : "folder"}.svg`).size(14).text_color(this.worktree ? BLUE : t.muted), this.worktree ? "Новый worktree" : "Папка проекта",
           this.worktree ? "Сессия в своём worktree с новой веткой. Клик — работать в папке проекта" : "Сессия в папке проекта. Клик — завести отдельный worktree", () => { this.worktree = !this.worktree; }, t, this.worktree))
         .child(div().flex_1())

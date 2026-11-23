@@ -8,6 +8,8 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, terminals, panes, machines, layout, shared, setShared, openOverlay, closeOverlay, props, run, theme, appHome, readTextFile, writeTextFile, exec } from "herdr";
 import { randomBytes } from "crypto";
+import { codexProjectFor, inProject, projectCatalog, sameFolder } from "./project-catalog.js";
+import { ProjectDialog } from "./project-dialog.js";
 
 // Прокрутка с тонким полупрозрачным ползунком (2 px). Ширину встроенной полосы gpui задать не даёт, а смещение не отдаёт,
 // поэтому прокрутка своя, как в ленте чата: колесо и трекпад двигают содержимое, ползунок рисуется по тем же числам.
@@ -42,15 +44,7 @@ const ARCHIVE = () => `${appHome()}/data/ygg-sidebar/archive.json`;
 const OPS = () => `${appHome()}/mods/ygg-sidebar/session-ops.mjs`;
 const SPLIT = () => `${appHome()}/mods/ygg-sidebar/split.mjs`;
 const EXTERNAL = () => `${appHome()}/mods/ygg-sidebar/external.mjs`;
-// Папка сессии относится к проекту: сама папка, внутри неё, её worktree (<папка>-worktrees/…)
-// и worktree приложения Codex (~/.codex/worktrees/<id>/<имя папки>).
-const inProject = (cwd, folder) => {
-  if (!cwd || !folder) return false;
-  const f = folder.replace(/\/$/, ""), name = f.split("/").pop();
-  if (cwd === f || cwd.startsWith(`${f}/`) || cwd.startsWith(`${f}-worktrees/`)) return true;
-  const m = cwd.match(/\/\.codex\/worktrees\/[^/]+\/([^/]+)/);
-  return Boolean(m) && m[1] === name;
-};
+const newProject = () => openOverlay({ mod: "ygg-sidebar", kind: "dialog", width: 530, height: 520, props: { newProject: true } });
 const RUN = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); exec "${n:-node}" "$0" "$@"';
 
 // SSH-цель машины Herdr (её host из hc machine ls); чат Codex на ней ходит в демон Codex по ssh.
@@ -116,6 +110,10 @@ const unfold = () => { setShared("sidebar.collapsed", false); run("layout.resize
 
 export default class YggSidebar extends View {
   init(_p, cx) {
+    if (props()?.newProject) {
+      this.projectDialog = new ProjectDialog(cx);
+      return;
+    }
     this.popup = props()?.popup ?? null; // копия мода во всплывашке свёрнутой панели
     this.menu = props()?.menu ?? null; // копия мода в меню проекта (правый клик)
     this.smenu = props()?.smenu ?? null; // копия мода в меню сессии: { tab, space }
@@ -165,12 +163,19 @@ export default class YggSidebar extends View {
     this.scanning = Date.now();
     // Сессии сервера читаются через hc exec и без открытой в Herdr раскладки машины: пока Herdr переподключается
     // к ней, её сессии не пропадают и новые видны.
-    const ms = [...new Set([...spaces(), ...Object.values(this.known)].map((x) => x.machine).filter(Boolean))];
+    const ms = [...new Set([...machines().map((x) => x.name), ...[...spaces(), ...Object.values(this.known)].map((x) => x.machine)].filter(Boolean))];
     cx.spawn(async (cx) => {
       try {
         const r = await exec("sh", ["-c", RUN, EXTERNAL(), ...ms], { timeout: 60000 });
         const d = JSON.parse(r.stdout || "null");
-        if (d) { this.opening?.clear(); const old = shared("ygg.ext"); for (const m of ms) if (!d.machines[m]?.items && old?.machines?.[m]) d.machines[m] = old.machines[m]; setShared("ygg.ext", d); cx.notify(); }
+        if (d) {
+          this.opening?.clear();
+          const old = shared("ygg.ext");
+          for (const m of ms) if (!d.machines[m]?.items && old?.machines?.[m]) d.machines[m] = old.machines[m];
+          setShared("ygg.ext", d);
+          setShared("ygg.projectCatalog", projectCatalog(spaces(), this.known, d).filter((p) => p.codexDiscovered));
+          cx.notify();
+        }
       } catch {}
       this.scanning = false;
     });
@@ -186,7 +191,11 @@ export default class YggSidebar extends View {
     for (const sp of ss) {
       const list = sp.machine ? d.machines?.[sp.machine]?.items : d.mac?.items;
       for (const e of list ?? []) {
-        if (known.has(e.id) || seen.has(e.id) || this.archive.some((a) => String(a.session ?? "").includes(e.id)) || !inProject(e.cwd, sp.folder)) continue;
+        if (known.has(e.id) || seen.has(e.id) || this.archive.some((a) => String(a.session ?? "").includes(e.id))) continue;
+        if (e.kind === "codex") {
+          const owner = codexProjectFor(e, sp.machine ?? null, this.catalog ?? []);
+          if (owner?.name !== sp.name) continue;
+        } else if (!inProject(e.cwd, sp.folder)) continue;
         seen.add(e.id);
         out.push({ s: sp, ext: e });
       }
@@ -325,16 +334,17 @@ export default class YggSidebar extends View {
 
   // Пространства проекта: убранные Herdr заводим заново (в той же папке и на той же машине).
   async ensure(ss) {
+    const findSpace = (x) => spaces().find((y) => y.name === x.name && sameFolder(x, y));
     for (const x of ss.filter((y) => y.absent)) run("space.new", { name: x.name, folder: x.folder, machine: x.machine ?? "", focus: false });
-    for (let i = 0; i < 20 && ss.some((x) => x.absent && !spaces().some((y) => y.name === x.name)); i++) await exec("sleep", ["0.15"]).catch(() => {});
-    return ss.map((x) => (x.absent ? spaces().find((y) => y.name === x.name)?.id : x.id)).filter(Boolean);
+    for (let i = 0; i < 20 && ss.some((x) => x.absent && !findSpace(x)); i++) await exec("sleep", ["0.15"]).catch(() => {});
+    return ss.map((x) => (x.absent ? findSpace(x)?.id : x.id)).filter(Boolean);
   }
 
   // Меню проекта: объединить с другим, архив его сессий, разъединить, убрать пустой, файл настроек.
   // Высота окна считается заранее (menuHeight): всплывашка не растёт под содержимое.
   menuItems(r) {
     const archived = this.archive.filter((a) => r.ss.some((x) => x.name === a.space)).slice(0, 6);
-    return { archived, split: r.ss.length > 1, absent: r.ss.every((x) => x.absent) };
+    return { archived, split: r.ss.length > 1, absent: r.ss.every((x) => x.absent && !x.codexIds?.length) };
   }
   menuHeight(r) {
     const m = this.menuItems(r);
@@ -584,12 +594,12 @@ export default class YggSidebar extends View {
   // этого Mac. Вкладка встаёт в здешнее пространство того же проекта (его нет — заводится). Пространство
   // на сервере не закрывается: последняя его вкладка остаётся, в ней только гасится терминал.
   async hostSpace(s) {
-    const title = (x) => this.cfg.projects?.[x]?.alias ?? x;
-    let to = spaces().find((x) => !x.machine && title(x.name) === title(s.name))?.id;
+    const title = (x) => this.cfg.projects?.[x.name]?.alias ?? x.codexTitle ?? x.name;
+    let to = spaces().find((x) => !x.machine && title(x) === title(s))?.id;
     if (!to) {
-      const [name, k] = Object.entries(this.known).find(([n, v]) => !v.machine && title(n) === title(s.name)) ?? [];
+      const k = this.catalog?.find((x) => !x.machine && x.absent && title(x) === title(s));
       const home = (await exec("sh", ["-c", "echo $HOME"])).stdout.trim();
-      [to] = await this.ensure([{ name: name ?? title(s.name), folder: k?.folder ?? home, absent: true }]);
+      [to] = await this.ensure([k ?? { name: title(s), folder: home, absent: true }]);
     }
     return to;
   }
@@ -857,7 +867,7 @@ export default class YggSidebar extends View {
         return cell(`rail-${s.name}`).when(active, (el) => el.bg(t.selected))
           .on_mouse_move((e) => { this.at = e.position; })
           .on_hover((h, cx) => (h ? this.pop(s.name, items.length) : this.unpop(cx)))
-          .on_click(() => (items.length ? this.pop(s.name, items.length, true) : s.id && run("space.select", { id: s.id })))
+          .on_click(() => this.pop(s.name, items.length, true))
           .child(svg(`${ICONS}/${conf.icon ?? "folder"}.svg`).size(17).text_color(active ? conf.color ?? t.foreground : t.muted))
           .when(st === "working" || st === "blocked" || st === "done", (el) => el.child(div().absolute().top(5).right(5).size(7).rounded(4).bg(C[st])));
       }),
@@ -865,10 +875,13 @@ export default class YggSidebar extends View {
     return v_flex().size_full().min_h(0).bg(t.chrome).items_center()
       .child(cell("rail-unfold").mt(6).tooltip("Развернуть панель").on_click(unfold)
         .child(svg(`${ICONS}/sidebar.svg`).size(15).text_color(t.muted)))
+      .child(cell("rail-new-project").tooltip("Новый проект").on_click(newProject)
+        .child(svg(`${ICONS}/folder-input.svg`).size(16).text_color(t.muted)))
       .child(thin("ygg-rail", v_flex().id("ygg-rail").w_full().items_center().gap(2).py(6).children(icons), true));
   }
 
   render() {
+    if (this.projectDialog) return this.projectDialog.render();
     // Где какая сессия по прошлой отрисовке: дочерняя из другого проекта встаёт под родителя (как в Claude, где дерево
     // по сессиям, а не по папкам). Отстаёт на кадр: если раскладка поменялась, перерисуемся ещё раз.
     this.home = this.nextHome ?? new Map(); this.itemOf = this.nextItem ?? new Map();
@@ -900,12 +913,11 @@ export default class YggSidebar extends View {
     const live = spaces();
     this.remember(live);
     // Проект без открытых сессий остаётся в панели пустым: пространство заведём, когда в нём что-то запустят.
-    const sp = [...live, ...Object.entries(this.known).filter(([name]) => !live.some((x) => x.name === name))
-      .map(([name, k]) => ({ id: null, name, folder: k.folder, machine: k.machine ?? null, tabs: [], absent: true }))];
+    const sp = this.catalog = projectCatalog(live, this.known, this.ext);
     // Пространства с одним видимым именем — один проект. Ключ хранения — имя главного (локального)
     // пространства, чтобы порядок, свёрнутость и закрепление не терялись.
     const byTitle = new Map();
-    for (const s of sp) { const title = projects[s.name]?.alias ?? s.name; byTitle.set(title, [...(byTitle.get(title) ?? []), s]); }
+    for (const s of sp) { const title = projects[s.name]?.alias ?? s.codexTitle ?? s.name; byTitle.set(title, [...(byTitle.get(title) ?? []), s]); }
     const rows = byOrder([...byTitle].map(([title, ss]) => {
       const main = ss.find((x) => !x.machine) ?? ss[0];
       const conf = { ...ss.reduce((c, x) => ({ ...projects[x.name], ...c }), {}), ...projects[main.name] };
@@ -959,6 +971,10 @@ export default class YggSidebar extends View {
         .child(this.slot(lit.length ? this.mark({ status: top(lit) }, false, t) : null));
     };
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
+      .child(h_flex().px(8).pt(6).justify_end().flex_none().child(
+        div().id("new-project").px(8).h(26).flex().items_center().rounded(6).cursor_pointer()
+          .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(newProject)
+          .child("+ Новый проект")))
       .child(thin("ygg-list", v_flex().id("ygg-list").w_full().px(8).pb(14)
         .on_mouse_up("left", (_e, cx) => { if (this.drag) { this.drag = null; this.over = null; cx.notify(); } })
         .when(pinnedSorted.length > 0, (el) => el.child(header("Закреплённое"))

@@ -15,6 +15,12 @@ const H = os.homedir();
 // Все неархивные сессии, как в списках Codex и Claude: лишнее панель прячет под «Показать больше».
 const since = 0;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const CODEX = process.env.CODEX_HOME || path.join(H, ".codex");
+
+function desktopState() {
+  try { return JSON.parse(fs.readFileSync(path.join(CODEX, ".codex-global-state.json"), "utf8")); }
+  catch { return {}; }
+}
 
 // Название треда Codex: имя, которое дал Codex, иначе первая строка запроса без служебной шапки про вложения.
 const nice = (name, title) => {
@@ -26,16 +32,30 @@ const nice = (name, title) => {
 };
 
 // Треды Codex: без субагентов и ревьюеров ({subagent…}), без запусков codex exec (автоматизации) и пустых (ни одного сообщения).
-function codex() {
-  const dbs = fs.readdirSync(path.join(H, ".codex")).filter((f) => /^state_\d+\.sqlite$/.test(f))
+function codex(desktop, projects) {
+  const dbs = fs.readdirSync(CODEX).filter((f) => /^state_\d+\.sqlite$/.test(f))
     .sort((a, b) => Number(b.match(/\d+/)[0]) - Number(a.match(/\d+/)[0]));
   if (!dbs.length) return [];
   process.removeAllListeners("warning");
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite"); // Node 22.5+, без флагов в 24
-  const db = new DatabaseSync(path.join(H, ".codex", dbs[0]), { readOnly: true });
-  const rows = db.prepare("select id, name, title, cwd, updated_at, created_at from threads where archived = 0 and (first_user_message <> '' or title <> '') and source not like '{%' and source <> 'exec' and coalesce(originator, '') <> 'codex_exec' and updated_at >= ? order by updated_at desc limit 300")
-    .all(Math.floor(since / 1000));
-  return rows.map((r) => ({ kind: "codex", id: r.id, title: nice(r.name, r.title), cwd: r.cwd, at: r.updated_at * 1000, born: (r.created_at ?? r.updated_at) * 1000, busy: false }));
+  const db = new DatabaseSync(path.join(CODEX, dbs[0]), { readOnly: true });
+  try {
+    const tables = new Set(db.prepare("select name from sqlite_master where type = 'table'").all().map((r) => r.name));
+    if (tables.has("projects") && tables.has("project_roots")) {
+      const roots = db.prepare("select p.id, p.name, r.path from projects p join project_roots r on r.project_id = p.id order by p.position, r.position").all();
+      for (const r of roots) projects.push({ id: r.id, title: r.name, folder: r.path });
+    }
+    const hasProject = db.prepare("pragma table_info(threads)").all().some((c) => c.name === "project_id");
+    const rows = db.prepare(`select id, name, title, cwd, updated_at, created_at, ${hasProject ? "project_id" : "null as project_id"} from threads
+      where archived = 0 and (first_user_message <> '' or title <> '') and source not like '{%' and source <> 'exec'
+      and coalesce(originator, '') <> 'codex_exec' and updated_at >= ? order by updated_at desc`).all(Math.floor(since / 1000));
+    return rows.map((r) => {
+      const assignment = desktop["thread-project-assignments"]?.[r.id];
+      return { kind: "codex", id: r.id, title: nice(r.name, r.title), cwd: r.cwd,
+        projectId: r.project_id ?? (assignment?.projectKind === "local" ? assignment.projectId : null),
+        at: r.updated_at * 1000, born: (r.created_at ?? r.updated_at) * 1000, busy: false };
+    });
+  } finally { db.close(); }
 }
 
 function claude() {
@@ -100,10 +120,17 @@ function known() {
   return out;
 }
 
-const here = () => {
+const here = (desktop = desktopState()) => {
   const items = [];
-  for (const f of [codex, claude, dsh]) { try { items.push(...f()); } catch {} }
-  return { items, known: known() };
+  const projects = [];
+  try { items.push(...codex(desktop, projects)); } catch {}
+  for (const p of Object.values(desktop["local-projects"] ?? {})) {
+    for (const folder of p.rootPaths ?? []) {
+      if (!projects.some((r) => r.id === p.id && r.folder === folder)) projects.push({ id: p.id, title: p.name, folder });
+    }
+  }
+  for (const f of [claude, dsh]) { try { items.push(...f()); } catch {} }
+  return { items, projects, known: known(), home: H };
 };
 
 if (process.argv.includes("--here")) {
@@ -112,12 +139,30 @@ if (process.argv.includes("--here")) {
 }
 const me = fs.readFileSync(new URL(import.meta.url), "utf8");
 const PATH = `/opt/homebrew/bin:/usr/local/bin:${H}/.local/bin:/usr/bin:/bin`;
+const desktop = desktopState();
 const machines = {};
-for (const m of process.argv.slice(2).filter((x) => !x.startsWith("-"))) {
+const names = process.argv.slice(2).filter((x) => !x.startsWith("-"));
+let hosts = {};
+try {
+  const listing = JSON.parse(execFileSync("hc", ["machine", "ls", "--json"], { env: { ...process.env, PATH }, timeout: 4000 }));
+  hosts = Object.fromEntries((listing.machines ?? []).map((m) => [m.name, String(m.host ?? m.target ?? m.name).split("@").at(-1)]));
+} catch {}
+for (const m of names) {
   try {
     const raw = execFileSync("hc", ["exec", "--on", m, "sh", "-c", 'exec node --input-type=module -e "$0" -- --here', me],
       { env: { ...process.env, PATH }, timeout: 20000, maxBuffer: 1 << 24 }).toString();
     machines[m] = JSON.parse(raw);
   } catch { machines[m] = null; }
 }
-process.stdout.write(JSON.stringify({ mac: here(), machines }));
+const remoteProjects = (desktop["remote-projects"] ?? []).flatMap((p) => {
+  const host = p.hostId?.match(/^remote-ssh-discovered:(.+)$/)?.[1];
+  const machine = names.includes(host) ? host : names.find((name) => hosts[name] === host);
+  return machine ? [{ id: p.id, title: p.label, folder: p.remotePath, machine }] : [];
+});
+for (const [machine, data] of Object.entries(machines)) {
+  for (const thread of data?.items ?? []) {
+    const assignment = desktop["thread-project-assignments"]?.[thread.id];
+    if (remoteProjects.some((p) => p.machine === machine && p.id === assignment?.projectId)) thread.projectId = assignment.projectId;
+  }
+}
+process.stdout.write(JSON.stringify({ mac: here(desktop), machines, remoteProjects }));
