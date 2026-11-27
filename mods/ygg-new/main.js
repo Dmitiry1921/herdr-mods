@@ -237,7 +237,11 @@ export default class YggNew extends View {
     });
   }
 
-  async start(cx) {
+  // Контекст клика или Enter живёт до первого await: работа идёт в cx.spawn, иначе notify после await падает
+  // и окно молча висит в «запускаю» без текста ошибки.
+  start(cx) { cx.spawn((cx) => this.launch(cx)); }
+
+  async launch(cx) {
     const text = this.input.value().trim();
     const sp = this.selectedSpace();
     if (!text || !sp || this.busy) return;

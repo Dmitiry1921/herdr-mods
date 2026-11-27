@@ -22,7 +22,7 @@ fi`;
 
 async function folderOn(on, path, mode) {
   const result = await exec("sh", ["-c", FOLDERS, "herdr-project", path, mode], { on, timeout: 10000 });
-  if (result.code !== 0) throw new Error(result.stderr.trim() || "Папка недоступна");
+  if (result.code !== 0) throw new Error(mode === "create" ? `Не удалось создать папку ${path}` : `Нет такой папки: ${path}`);
   const [folder, ...children] = result.stdout.split("\0").filter(Boolean);
   if (!folder?.startsWith("/")) throw new Error("Не удалось получить путь к папке");
   return { folder, children };
@@ -44,18 +44,22 @@ export class ProjectDialog {
     this.browse(cx);
   }
 
-  async perform(cx, task) {
+  // Контекст клика живёт до первого await: дальше перерисовка только через cx.spawn, иначе notify после await
+  // падает и диалог навсегда остаётся «Проверяю папку…» с серыми кнопками.
+  perform(cx, task) {
     if (this.busy) return;
     this.busy = true;
     this.error = null;
     cx.notify();
-    try { await task(); }
-    catch (e) { this.error = e.message; }
-    finally { this.busy = false; cx.notify(); }
+    cx.spawn(async (cx) => {
+      try { await task(); }
+      catch (e) { this.error = e?.message ?? String(e); }
+      finally { this.busy = false; cx.notify(); }
+    });
   }
 
-  async browse(cx, path = this.path.value() || "~") {
-    await this.perform(cx, async () => {
+  browse(cx, path = this.path.value() || "~") {
+    this.perform(cx, async () => {
       let p = path;
       if (!this.machine && path === null) {
         p = await pickFolder({ prompt: "Выбрать папку" });
@@ -77,9 +81,9 @@ export class ProjectDialog {
     this.browse(cx);
   }
 
-  async save(cx, create) {
+  save(cx, create) {
     if (!this.path.value().trim()) return;
-    await this.perform(cx, async () => {
+    this.perform(cx, async () => {
       const { folder } = await folderOn(this.machine, this.path.value(), create ? "create" : "check");
       const file = `${appHome()}/data/ygg-sidebar/known.json`;
       const raw = await readTextFile(file);
@@ -126,11 +130,15 @@ export class ProjectDialog {
           el.child(button("parent-folder", "↑ Родительская папка", (cx) => this.browse(cx, parent))))
         .children(this.children.map((name) => button(`folder-${name}`, name, (cx) =>
           this.browse(cx, `${this.folder.replace(/\/$/, "")}/${name}`)))))
+      .child(div().text_color(t.muted).child(this.folder
+        ? `Клик по папке в списке открывает её. «Добавить» берёт открытую: ${this.folder}`
+        : "Открой нужную папку в списке или выбери через «Обзор…»"))
       .when(Boolean(this.error || this.busy), (el) => el.child(div().text_color(this.error ? t.ansi1 : t.muted)
         .child(this.error ?? "Проверяю папку…")))
       .child(h_flex().gap(6).justify_end()
         .child(button("cancel-project", "Отмена", () => closeOverlay(this.overlay)))
         .child(button("create-project-folder", "Создать папку и добавить", (cx) => this.save(cx, true)))
-        .child(button("add-project-folder", "Добавить папку", (cx) => this.save(cx, false), true)));
+        .child(button("add-project-folder", this.folder ? `Добавить «${this.folder.split("/").filter(Boolean).at(-1) ?? "/"}»` : "Добавить папку",
+          (cx) => this.save(cx, false), true)));
   }
 }
