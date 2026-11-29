@@ -31,8 +31,13 @@ const req = async (op, args = {}) => {
 };
 ws.onopen = () => ws.send(JSON.stringify({ t: "hello", token: st.token, client: "ygg-new" }));
 ws.onclose = () => { process.stdout.write(JSON.stringify({ ok: false, error: "чат закрылся" })); process.exit(0); };
+// Хост держит не больше 4 неподтверждённых сообщений и склеивает записи через \n: без ack он замолкает
+// после снимка и пары патчей, и ответы на запросы не приходят (первый ход уходил через ~33 с таймаутов).
 ws.onmessage = (m) => {
-  const r = JSON.parse(m.data);
+  ws.send('{"t":"ack"}');
+  for (const line of String(m.data).split("\n")) if (line) onRecord(JSON.parse(line));
+};
+const onRecord = (r) => {
   if (r.t === "snapshot") { ready(r.state); modelNow = r.state?.model?.id ?? modelNow; /* модель уже нужная: патча о смене не будет */ if (r.state?.agentVersion || (r.state?.phase && r.state.phase !== "starting")) alive = true; }
   if (r.t === "patch" && (r.state?.agentVersion || (r.state?.phase && r.state.phase !== "starting"))) alive = true;
   if (r.t === "patch" && r.state?.model?.id) modelNow = r.state.model.id;
