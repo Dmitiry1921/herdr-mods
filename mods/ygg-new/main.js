@@ -82,6 +82,7 @@ export default class YggNew extends View {
     this.cfg = {}; this.known = {};
     this.open = null; // открытый список: project, mode, agent, model
     this.worktree = false;
+    this.git = {}; // машина|папка → git-репозиторий ли: worktree заводится только в репозитории
     this.codexModels = [{ id: "", name: "По умолчанию" }];
     this.input = InputState.new({ placeholder: "Опиши задачу для агента" });
     this.input.on("submit", (_e, cx) => this.start(cx));
@@ -113,6 +114,18 @@ export default class YggNew extends View {
   spaces() { return this.sel ?? this.ids.map((id) => spaces().find((s) => s.id === id)).filter(Boolean); }
   machine() { return this.targetMachine === undefined ? this.spaces()[0]?.machine ?? null : this.targetMachine; }
   selectedSpace() { return this.spaces().find((s) => (s.machine ?? null) === this.machine()); }
+  // false — точно не репозиторий; пока проверка идёт или упала — считаем, что можно.
+  isGit(sp) { return this.git[`${sp?.machine ?? ""}|${sp?.folder}`] !== false; }
+  checkGit(sp, cx) {
+    const key = `${sp?.machine ?? ""}|${sp?.folder}`;
+    if (!sp?.folder || key in this.git) return;
+    this.git[key] = null;
+    cx.spawn(async (cx) => {
+      const r = await exec("git", ["-C", sp.folder, "rev-parse", "--is-inside-work-tree"], { on: sp.machine ?? null, timeout: 15000 }).catch(() => null);
+      this.git[key] = r ? r.code === 0 : null;
+      cx.notify();
+    });
+  }
 
   selectProject(project, preferred = null) {
     this.sel = preferred
@@ -265,7 +278,7 @@ export default class YggNew extends View {
       await fs.mkdir(`${appHome()}/data/ygg-new`, { recursive: true });
       await fs.writeFile(PREF(), JSON.stringify({ agent: this.agent, mode: this.mode, worktree: this.worktree, models: { ...this.lastModels, [this.agent]: model } }));
       let cwd = sp.folder;
-      if (this.worktree) {
+      if (this.worktree && this.isGit(sp)) {
         const slug = `session-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}-${randomBytes(2).toString("hex")}`;
         const dir = `${cwd.replace(/\/$/, "")}-worktrees/${slug}`;
         const r = await exec("git", ["-C", cwd, "worktree", "add", "-b", slug, dir], { on, timeout: 30000 });
@@ -297,11 +310,12 @@ export default class YggNew extends View {
     }
   }
 
-  render() {
+  render(cx) {
     this.acceptNewProject();
     const t = theme();
     const p = this.cur;
     const sp = this.selectedSpace();
+    this.checkGit(sp, cx);
     const machine = this.machine();
     const hosts = machines().filter((m) => m.name);
     const state = machine ? hosts.find((m) => m.name === machine)?.layout ?? "loading" : "ready";
@@ -359,7 +373,11 @@ export default class YggNew extends View {
         .child(this.picker("project", svg(`${SIDEBAR}/${(sp ? p.icon : null) ?? "folder"}.svg`).size(14).text_color((sp ? p.color : null) ?? t.muted),
           sp ? p.title ?? sp.name : "Выбрать проект", "Проект", projects, sp ? p.title ?? sp.name : null,
           (it) => this.selectProject(it.project), t, { on: true, width: 420, search: this.projectSearch, footer: newProject }))
-        .child(this.chip("worktree", svg(`${ICONS}/${this.worktree ? "branch" : "folder"}.svg`).size(14).text_color(this.worktree ? BLUE : t.muted), this.worktree ? "Новый worktree" : "Папка проекта",
+        .child(!this.isGit(sp)
+          ? h_flex().id("worktree").h(30).px(10).gap(6).items_center().text_color(t.dim ?? t.muted)
+            .tooltip("Папка проекта не git-репозиторий: worktree тут не завести, сессия идёт в папке проекта")
+            .child(svg(`${ICONS}/folder.svg`).size(14).text_color(t.dim ?? t.muted)).child("Папка проекта")
+          : this.chip("worktree", svg(`${ICONS}/${this.worktree ? "branch" : "folder"}.svg`).size(14).text_color(this.worktree ? BLUE : t.muted), this.worktree ? "Новый worktree" : "Папка проекта",
           this.worktree ? "Сессия в своём worktree с новой веткой. Клик — работать в папке проекта" : "Сессия в папке проекта. Клик — завести отдельный worktree", () => { this.worktree = !this.worktree; }, t, this.worktree))
         .child(div().flex_1())
         .when(Boolean(this.error), (el) => el.child(div().max_w(260).truncate().text_color(RED).tooltip(this.error).child(this.error))));
