@@ -1,11 +1,18 @@
 // Match by machine and folder, so a project already added to Herdr keeps its settings.
-const folderKey = (folder) => folder?.replace(/\/+$/, "") || "/";
+// Каталог и боковая панель зовут folderKey и inProject тысячи раз за отрисовку, а регулярки в движке модов
+// Herdr медленные: render дольше ~50 мс Herdr обрывает («This view could not be re-rendered»). Ответы зависят
+// только от строк, поэтому запоминаются.
+const memo = (f) => { const m = new Map(); return (k) => { let r = m.get(k); if (r === undefined) { if (m.size > 20000) m.clear(); m.set(k, r = f(k)); } return r; }; };
+const folderKey = memo((folder) => folder?.replace(/\/+$/, "") || "/");
 export const sameFolder = (a, b) => (a.machine || null) === (b.machine || null)
   && folderKey(a.folder) === folderKey(b.folder);
 
 // Includes worktrees Herdr and Codex create next to or outside a project.
+const inProjectKey = memo((k) => { const i = k.indexOf("\0"); return inProjectNow(k.slice(0, i), k.slice(i + 1)); });
 export function inProject(cwd, folder) {
-  if (!cwd || !folder) return false;
+  return Boolean(cwd && folder) && inProjectKey(`${cwd}\0${folder}`);
+}
+function inProjectNow(cwd, folder) {
   const root = folderKey(folder);
   if (root === "/") return cwd.startsWith("/");
   if (cwd === root || cwd.startsWith(root + "/") || cwd.startsWith(root + "-worktrees/")) return true;

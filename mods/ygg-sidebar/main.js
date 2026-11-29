@@ -172,6 +172,7 @@ export default class YggSidebar extends View {
           this.opening?.clear();
           const old = shared("ygg.ext");
           for (const m of ms) if (!d.machines[m]?.items && old?.machines?.[m]) d.machines[m] = old.machines[m];
+          d.stamp = Date.now(); // новый скан: панели пересчитывают, чьи это сессии
           setShared("ygg.ext", d);
           setShared("ygg.projectCatalog", projectCatalog(spaces(), this.known, d).filter((p) => p.codexDiscovered));
           cx.notify();
@@ -187,15 +188,21 @@ export default class YggSidebar extends View {
     if (!d) return [];
     // Чат Herdr прячет свою сессию, только пока его вкладка открыта; старый формат (строки) — как раньше.
     const known = new Set([...(d.mac?.known ?? []).flatMap((k) => (typeof k === "string" ? [k] : this.openChats?.has(k.chat) ? [k.id] : [])), ...taken, ...[...(this.chatIds ?? [])].filter(([c]) => this.openChats?.has(c)).map(([, id]) => id)]);
+    // Чьи сессии — считается раз на скан и состав проектов, не на каждую отрисовку: перебор всех сессий для каждого
+    // проекта с регулярками занимал в движке модов десятки мс, и Herdr обрывал render («This view could not be re-rendered»).
+    const sig = `${d.stamp ?? ""}|${(this.catalog ?? []).map((p) => `${p.machine ?? ""}/${p.name}`).join(",")}`;
+    if (this.candSig !== sig) { this.candSig = sig; this.cand = new Map(); }
     const out = [], seen = new Set();
     for (const sp of ss) {
-      const list = sp.machine ? d.machines?.[sp.machine]?.items : d.mac?.items;
-      for (const e of list ?? []) {
+      const ck = `${sp.machine ?? ""}|${sp.name}|${sp.folder}`;
+      let list = this.cand.get(ck);
+      if (!list) {
+        list = ((sp.machine ? d.machines?.[sp.machine]?.items : d.mac?.items) ?? []).filter((e) => (e.kind === "codex"
+          ? codexProjectFor(e, sp.machine ?? null, this.catalog ?? [])?.name === sp.name : inProject(e.cwd, sp.folder)));
+        this.cand.set(ck, list);
+      }
+      for (const e of list) {
         if (known.has(e.id) || seen.has(e.id) || this.archive.some((a) => String(a.session ?? "").includes(e.id))) continue;
-        if (e.kind === "codex") {
-          const owner = codexProjectFor(e, sp.machine ?? null, this.catalog ?? []);
-          if (owner?.name !== sp.name) continue;
-        } else if (!inProject(e.cwd, sp.folder)) continue;
         seen.add(e.id);
         out.push({ s: sp, ext: e });
       }
