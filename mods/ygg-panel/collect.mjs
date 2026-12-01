@@ -89,6 +89,34 @@ if (action === "bg-claude-limits") {
   else writeJSON(path.join(DATA, "claude-status.json.miss"), { at: Date.now() });
   process.exit(0);
 }
+if (action === "bg-codex-limits") {
+  // Лимиты Codex у аккаунта, под которым сейчас вошёл codex: app-server отвечает на account/rateLimits/read без вызова
+  // модели (~2 с). Раньше лимиты брались только из файлов сессий на этом Mac, и после работы в Codex на сервере или
+  // смены аккаунта полоска неделями показывала старое (пользователь, 01.12.2026: «почему лимиты не обновляются»).
+  const out = path.join(DATA, "codex-status.json");
+  const p = spawn("codex", ["app-server"], { stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PATH: PATHS } });
+  const send = (m) => p.stdin.write(`${JSON.stringify(m)}\n`);
+  const done = (ok, rl) => { if (ok) writeJSON(out, rl); else writeJSON(`${out}.miss`, { at: Date.now() }); p.kill(); process.exit(0); };
+  const w = (x) => x && { used_percent: x.usedPercent, window_minutes: x.windowDurationMins, resets_at: x.resetsAt };
+  let buf = "";
+  p.on("error", () => done(false));
+  p.stdout.on("data", (d) => {
+    buf += d;
+    for (let i; (i = buf.indexOf("\n")) >= 0;) {
+      let m; try { m = JSON.parse(buf.slice(0, i)); } catch { m = null; }
+      buf = buf.slice(i + 1);
+      if (m?.id === 1) { send({ method: "initialized" }); send({ id: 2, method: "account/rateLimits/read", params: {} }); }
+      else if (m?.id === 2) {
+        const r = m.result?.rateLimits;
+        done(Boolean(r), r && { primary: w(r.primary), secondary: w(r.secondary), plan_type: r.planType,
+          credits: r.credits && { has_credits: r.credits.hasCredits, unlimited: r.credits.unlimited, balance: r.credits.balance } });
+      }
+    }
+  });
+  send({ id: 1, method: "initialize", params: { clientInfo: { name: "ygg-panel", version: "0" } } });
+  setTimeout(() => done(false), 30000);
+  await new Promise(() => {}); // дальше скрипт не идёт: выход в done
+}
 // Бюджет LiteLLM (через него ходит DeepSeek): служебные ручки /key/info и /spend/* обычному ключу закрыты (403),
 // расход ключа приходит только заголовком x-litellm-key-spend в ответе на вызов модели. Самый дешёвый вызов
 // раз в 15 минут. Ключ из LITELLM_API_KEY или Keychain (служба из litellm.json), только в заголовок запроса.
@@ -176,7 +204,11 @@ function readLimits() {
       const e = lastJSON(tail(f, 2e6), (l) => l.includes('"rate_limits":{'));
       if (e?.payload?.rate_limits && (!best || e.timestamp > best.timestamp)) best = e;
     }
-    const rl = best?.payload?.rate_limits;
+    // Свежий ответ самого Codex (bg-codex-limits, раз в 5 минут) главнее последнего хода в файлах сессий.
+    const CX = path.join(DATA, "codex-status.json");
+    if (!fresh(CX, 300000) && !fresh(`${CX}.miss`, 300000) && !fresh(`${CX}.lock`, 60000)) { writeJSON(`${CX}.lock`, {}); later("", "", "", "bg-codex-limits"); }
+    const live = fresh(CX, 3600000) ? readJSON(CX) : null;
+    const rl = live?.primary || live?.secondary ? live : best?.payload?.rate_limits;
     if (rl) {
       const row = (w) => w && { label: windowLabel(w.window_minutes), key: w.window_minutes <= 300 ? "5h" : w.window_minutes >= 10080 ? "W" : `${Math.round(w.window_minutes / 60)}h`, main: true, minutes: w.window_minutes, resetAt: w.resets_at, pct: w.resets_at * 1000 < Date.now() ? 0 : Math.round(w.used_percent), reset: resetText(w.resets_at) };
       limits.codex = {
