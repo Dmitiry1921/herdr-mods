@@ -1,0 +1,93 @@
+// ygg: ответ на кусок ответа агента, как в Claude. Выделил текст в чате: у конца выделения полоска
+// (bar): «Ответить», «Цитировать», микрофон. «Ответить» и микрофон открывают окошко (box) с цитатой и полем: пишешь
+// или диктуешь ответ, Enter добавляет в поле ввода чата пару «> цитата / ответ». Так можно ответить на десяток
+// вопросов агента по очереди и в любом порядке и отправить всё одним сообщением. Окна — копии мода (overlay),
+// свой чат они находят по id: команда идёт через shared «ygg.quoteCmd» (main.js takeQuote).
+import { div } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { appHome, closeOverlay, exec, openOverlay, props, setShared, theme } from "herdr";
+import * as fs from "fs/promises";
+import { alpha, icon, spinner, MOD } from "./util.js";
+
+const RUN = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); exec "${n:-node}" "$0" "$@"';
+export const BAR = { w: 300, h: 40 }, BOX = { w: 440, h: 156 };
+
+export class QuoteBar {
+  constructor(p, cx) {
+    this.p = p;
+    if (!p.box) return;
+    this.input = InputState.new({ placeholder: "Ответ на этот кусок" });
+    this.input.on("submit", (_e, cx) => this.submit(cx));
+    cx.spawn(async (cx) => { await cx.sleep(30); this.input.focus(); if (p.dictate) this.dictate(cx); });
+  }
+
+  send(reply) {
+    setShared("ygg.quoteCmd", { chat: this.p.chat, text: this.p.text, reply, n: Date.now() });
+    closeOverlay(props()?.overlay);
+  }
+
+  open(dictate) {
+    const at = this.p.at;
+    closeOverlay(props()?.overlay);
+    openOverlay({ mod: MOD, kind: "popup", width: BOX.w, height: BOX.h, at, props: { quoteBar: { ...this.p, box: true, dictate } } });
+  }
+
+  submit(cx) {
+    if (this.dict) { this.after = true; this.stop(cx); return; } // дораспознать хвост и потом добавить
+    const reply = this.input.value().trim();
+    if (reply) this.send(reply);
+  }
+
+  stop(cx) {
+    if (this.dict !== "rec") return;
+    this.dict = "busy";
+    fs.writeFile(`${this.base}.stop`, "1").catch(() => {});
+    cx.notify();
+  }
+
+  // Диктовка тем же dictate.mjs, что и в поле ввода: текст растёт с конца, к набранному дописывается.
+  dictate(cx) {
+    if (this.dict) return this.stop(cx);
+    this.base = `${appHome()}/data/dictate/q-${Math.random().toString(36).slice(2, 8)}`;
+    const pre = this.input.value();
+    let shown = "";
+    const show = async (cx) => {
+      const text = await fs.readFile(`${this.base}.txt`, "utf8").catch(() => "");
+      if (text !== shown) { shown = text; this.input.set_value(pre && text && !/\s$/.test(pre) ? `${pre} ${text}` : `${pre}${text}`); cx.notify(); }
+    };
+    this.dict = "rec";
+    cx.notify();
+    const tick = cx.timer.every(150, (cx) => { cx.spawn(show); });
+    cx.spawn(async (cx) => {
+      await exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/dictate.mjs`, this.base], { timeout: 16 * 60000 }).catch(() => {});
+      tick.cancel();
+      await show(cx);
+      this.dict = null;
+      cx.notify();
+      if (this.after) this.submit(cx);
+    });
+  }
+
+  render(cx) {
+    const t = theme(), p = this.p;
+    const btn = (id, tip, act) => h_flex().id(id).h(28).px(9).gap(6).items_center().rounded(6).cursor_pointer().flex_none()
+      .hover((st) => st.bg(t.hover ?? alpha(t.foreground, 0.08))).tooltip(tip).on_click((_e, cx) => act(cx));
+    const bg = t.popover ?? t.background;
+    if (!p.box) {
+      return h_flex().size_full().px(4).gap(2).items_center().bg(bg).text_size(13).text_color(t.foreground)
+        .child(btn("q-reply", "Ответить на выделенное. Клик — поле для ответа", () => this.open(false)).child(icon("reply", 14)).child("Ответить"))
+        .child(btn("q-quote", "Цитировать. Клик — выделенное в поле ввода", () => this.send("")).child(icon("text-quote", 14)).child("Цитировать"))
+        .child(div().w(1).h(18).bg(t.border))
+        .child(btn("q-mic", "Ответить голосом. Клик — поле для ответа и запись", () => this.open(true)).child(icon("mic", 15)));
+    }
+    const rec = this.dict === "rec", busy = this.dict === "busy";
+    return v_flex().size_full().p(10).gap(8).bg(bg).text_size(13).text_color(t.foreground)
+      .child(div().pl(8).border_l_2().border_color(t.border).text_color(t.muted).max_h(38).overflow_hidden().child(p.text))
+      .child(h_flex().gap(6).items_center()
+        .child(div().flex_1().min_w(0).child(Input.new(this.input)))
+        .child(btn("q-dict", rec ? "Остановить запись. Клик — дораспознать" : "Надиктовать ответ. Клик — запись", (cx) => this.dictate(cx))
+          .text_color(rec ? t.ansi1 ?? t.foreground : t.muted)
+          .child(busy ? spinner(14, t.muted) : icon(rec ? "square" : "mic", rec ? 11 : 15))))
+      .child(div().text_size(11.5).text_color(t.dim).child(rec || busy ? "Говори; Enter — дораспознать и добавить" : "Enter — добавить к сообщению, ответы уйдут вместе"));
+  }
+}
