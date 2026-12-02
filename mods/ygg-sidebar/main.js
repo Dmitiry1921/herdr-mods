@@ -8,7 +8,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, terminals, panes, machines, layout, shared, setShared, openOverlay, closeOverlay, props, run, theme, appHome, readTextFile, writeTextFile, exec } from "herdr";
 import { randomBytes } from "crypto";
-import { codexProjectFor, inProject, projectCatalog, sameFolder } from "./project-catalog.js";
+import { codexProjectFor, folderKey, inProject, ownerRoot, projectCatalog, sameFolder } from "./project-catalog.js";
 import { ProjectDialog } from "./project-dialog.js";
 
 // Прокрутка с тонким полупрозрачным ползунком (2 px). Ширину встроенной полосы gpui задать не даёт, а смещение не отдаёт,
@@ -198,7 +198,8 @@ export default class YggSidebar extends View {
       let list = this.cand.get(ck);
       if (!list) {
         list = ((sp.machine ? d.machines?.[sp.machine]?.items : d.mac?.items) ?? []).filter((e) => (e.kind === "codex"
-          ? codexProjectFor(e, sp.machine ?? null, this.catalog ?? [])?.name === sp.name : inProject(e.cwd, sp.folder)));
+          ? codexProjectFor(e, sp.machine ?? null, this.catalog ?? [])?.name === sp.name
+          : inProject(e.cwd, sp.folder) && ownerRoot(e.cwd, sp.machine ?? null, this.catalog ?? []) === folderKey(sp.folder)));
         this.cand.set(ck, list);
       }
       for (const e of list) {

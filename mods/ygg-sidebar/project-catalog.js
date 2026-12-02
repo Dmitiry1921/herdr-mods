@@ -3,7 +3,9 @@
 // Herdr медленные: render дольше ~50 мс Herdr обрывает («This view could not be re-rendered»). Ответы зависят
 // только от строк, поэтому запоминаются.
 const memo = (f) => { const m = new Map(); return (k) => { let r = m.get(k); if (r === undefined) { if (m.size > 20000) m.clear(); m.set(k, r = f(k)); } return r; }; };
-const folderKey = memo((folder) => folder?.replace(/\/+$/, "") || "/");
+// Корень проекта, а не его worktree: папка пространства Herdr уезжает в worktree вкладки (DrumApp-worktrees/<имя>),
+// и проект видел только сессии этого worktree, а остальные уходили в одноимённый проект Codex с корнем репозитория.
+export const folderKey = memo((folder) => (folder?.replace(/\/+$/, "") || "/").replace(/-worktrees\/[^/]+$/, ""));
 export const sameFolder = (a, b) => (a.machine || null) === (b.machine || null)
   && folderKey(a.folder) === folderKey(b.folder);
 
@@ -17,6 +19,18 @@ function inProjectNow(cwd, folder) {
   if (root === "/") return cwd.startsWith("/");
   if (cwd === root || cwd.startsWith(root + "/") || cwd.startsWith(root + "-worktrees/")) return true;
   return cwd.match(/\/\.codex\/worktrees\/[^/]+\/([^/]+)/)?.[1] === root.split("/").at(-1);
+}
+
+// Самый точный проект для папки сессии: сессия в ~/WebstormProjects/DrumApp принадлежит DrumApp, а не заодно и проекту
+// с папкой ~/WebstormProjects (иначе одна сессия рисовалась в обоих). Отдаёт корень проекта (folderKey) или null.
+export function ownerRoot(cwd, machine, catalog) {
+  let best = null;
+  for (const p of catalog) {
+    if ((p.machine ?? null) !== machine || !inProject(cwd, p.folder)) continue;
+    const r = folderKey(p.folder);
+    if (best === null || r.length > best.length) best = r;
+  }
+  return best;
 }
 
 const codexChats = (machine) => machine ? `Codex chats · ${machine}` : "Codex chats";
