@@ -15,6 +15,7 @@ export const BAR = { w: 300, h: 40 }, BOX = { w: 440, h: 156 };
 export class QuoteBar {
   constructor(p, cx) {
     this.p = p;
+    cx.spawn(async (cx) => { await cx.sleep(16); cx.notify(); }); // первый кадр сразу, а не на следующем событии ввода
     if (!p.box) return;
     this.input = InputState.new({ placeholder: "Ответ на этот кусок" });
     this.input.on("submit", (_e, cx) => this.submit(cx));

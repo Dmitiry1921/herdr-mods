@@ -1502,7 +1502,9 @@ export default class HerdrChat extends View {
     if (this.quoteOverlay) closeOverlay(this.quoteOverlay);
     const at = { x: sel.position.x, y: sel.position.y + 10 };
     this.quoteOverlay = openOverlay({ mod: MOD, kind: "popup", width: BAR.w, height: BAR.h, at, props: { quoteBar: { chat: this.chat, text, at } } });
-    cx.notify(); // без перерисовки окно появлялось только на следующем кадре (после прокрутки)
+    // Herdr рисует новое окно-всплывашку только на следующем событии ввода: без толчка она появлялась после прокрутки
+    // колесом. Смена shared перерисовывает все моды, а с ними и окно.
+    cx.spawn(async (cx) => { for (const ms of [16, 120]) { await cx.sleep(ms); setShared("ygg.quoteTick", Date.now()); } });
   }
   takeQuote(cx) {
     const cmd = shared("ygg.quoteCmd");
