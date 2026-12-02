@@ -1501,7 +1501,8 @@ export default class HerdrChat extends View {
     if (!text) return;
     // Двойной и тройной клик (слово, абзац) приходят без позиции или посреди серии кликов: открываем у курсора и
     // через 150 мс, чтобы следующий клик серии не закрыл окно и показалось последнее выделение.
-    const at = sel.position ? { x: sel.position.x, y: sel.position.y + 10 } : "pointer";
+    // ponytail: position is where the selection ends, mid-line for a click; drop below that line, centred on it
+    const at = sel.position ? { x: Math.max(8, sel.position.x - BAR.w / 2), y: sel.position.y + 18 } : "pointer";
     const n = (this.quoteSeq = (this.quoteSeq ?? 0) + 1);
     cx.spawn(async (cx) => {
       await cx.sleep(150);
