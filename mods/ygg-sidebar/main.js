@@ -8,7 +8,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, terminals, panes, machines, layout, shared, setShared, openOverlay, closeOverlay, props, run, theme, appHome, readTextFile, writeTextFile, exec } from "herdr";
 import { randomBytes } from "crypto";
-import { codexProjectFor, folderKey, inProject, ownerRoot, projectCatalog, sameFolder } from "./project-catalog.js";
+import { sameFolder, sessionProjects } from "./project-catalog.js";
 import { ProjectDialog } from "./project-dialog.js";
 
 // Прокрутка с тонким полупрозрачным ползунком (2 px). Ширину встроенной полосы gpui задать не даёт, а смещение не отдаёт,
@@ -164,9 +164,13 @@ export default class YggSidebar extends View {
     // Сессии сервера читаются через hc exec и без открытой в Herdr раскладки машины: пока Herdr переподключается
     // к ней, её сессии не пропадают и новые видны.
     const ms = [...new Set([...machines().map((x) => x.name), ...[...spaces(), ...Object.values(this.known)].map((x) => x.machine)].filter(Boolean))];
+    // Папки вкладок и пространств: сканер найдёт и их репозитории, вкладка встанет в проект своей сессии.
+    const cwds = {};
+    for (const x of terminals()) if (x.cwd) { const m = String(x.address).includes("/") ? String(x.address).split("/")[0] : ""; (cwds[m] ??= []).push(x.cwd); }
+    for (const x of spaces()) if (x.folder) (cwds[x.machine ?? ""] ??= []).push(x.folder);
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("sh", ["-c", RUN, EXTERNAL(), ...ms], { timeout: 60000 });
+        const r = await exec("sh", ["-c", RUN, EXTERNAL(), ...ms, "--cwds", JSON.stringify(cwds)], { timeout: 60000 });
         const d = JSON.parse(r.stdout || "null");
         if (d) {
           this.opening?.clear();
@@ -174,7 +178,6 @@ export default class YggSidebar extends View {
           for (const m of ms) if (!d.machines[m]?.items && old?.machines?.[m]) d.machines[m] = old.machines[m];
           d.stamp = Date.now(); // новый скан: панели пересчитывают, чьи это сессии
           setShared("ygg.ext", d);
-          setShared("ygg.projectCatalog", projectCatalog(spaces(), this.known, d).filter((p) => p.codexDiscovered));
           cx.notify();
         }
       } catch {}
@@ -182,31 +185,17 @@ export default class YggSidebar extends View {
     });
   }
 
-  // Сессии проекта, начатые вне Herdr и ещё не открытые здесь.
+  // Сессии проекта, начатые вне Herdr и ещё не открытые здесь. Чьи они — решил корень репозитория (sessionProjects).
   external(ss, taken) {
     const d = this.ext;
     if (!d) return [];
     // Чат Herdr прячет свою сессию, только пока его вкладка открыта; старый формат (строки) — как раньше.
     const known = new Set([...(d.mac?.known ?? []).flatMap((k) => (typeof k === "string" ? [k] : this.openChats?.has(k.chat) ? [k.id] : [])), ...taken, ...[...(this.chatIds ?? [])].filter(([c]) => this.openChats?.has(c)).map(([, id]) => id)]);
-    // Чьи сессии — считается раз на скан и состав проектов, не на каждую отрисовку: перебор всех сессий для каждого
-    // проекта с регулярками занимал в движке модов десятки мс, и Herdr обрывал render («This view could not be re-rendered»).
-    const sig = `${d.stamp ?? ""}|${(this.catalog ?? []).map((p) => `${p.machine ?? ""}/${p.name}`).join(",")}`;
-    if (this.candSig !== sig) { this.candSig = sig; this.cand = new Map(); }
     const out = [], seen = new Set();
-    for (const sp of ss) {
-      const ck = `${sp.machine ?? ""}|${sp.name}|${sp.folder}`;
-      let list = this.cand.get(ck);
-      if (!list) {
-        list = ((sp.machine ? d.machines?.[sp.machine]?.items : d.mac?.items) ?? []).filter((e) => (e.kind === "codex"
-          ? codexProjectFor(e, sp.machine ?? null, this.catalog ?? [])?.name === sp.name
-          : inProject(e.cwd, sp.folder) && ownerRoot(e.cwd, sp.machine ?? null, this.catalog ?? []) === folderKey(sp.folder)));
-        this.cand.set(ck, list);
-      }
-      for (const e of list) {
-        if (known.has(e.id) || seen.has(e.id) || this.archive.some((a) => String(a.session ?? "").includes(e.id))) continue;
-        seen.add(e.id);
-        out.push({ s: sp, ext: e });
-      }
+    for (const sp of ss) for (const e of sp.ext ?? []) {
+      if (known.has(e.id) || seen.has(e.id) || this.archive.some((a) => String(a.session ?? "").includes(e.id))) continue;
+      seen.add(e.id);
+      out.push({ s: sp, ext: e });
     }
     return out.sort((a, b) => b.ext.at - a.ext.at);
   }
@@ -326,20 +315,6 @@ export default class YggSidebar extends View {
     save("ygg.order", this.order);
   }
 
-  remember(live) {
-    let changed = false;
-    for (const x of live) {
-      const k = this.known[x.name];
-      const folder = (x.folder ?? "").replace(/-worktrees\/[^/]+\/?$/, ""); // корень проекта, не worktree задачи
-      if (!folder || (k && k.folder === folder && (k.machine ?? null) === (x.machine ?? null))) continue;
-      this.known[x.name] = { folder, machine: x.machine ?? null }; changed = true;
-    }
-    if (changed && !this.menu && !this.popup) {
-      const text = `${JSON.stringify(this.known, null, 2)}\n`;
-      writeTextFile(KNOWN(), text, this.knownRaw ?? null).then(() => { this.knownRaw = text; }, () => {});
-    }
-  }
-
   // Пространства проекта: убранные Herdr заводим заново (в той же папке и на той же машине).
   async ensure(ss) {
     const findSpace = (x) => spaces().find((y) => y.name === x.name && sameFolder(x, y));
@@ -352,7 +327,7 @@ export default class YggSidebar extends View {
   // Высота окна считается заранее (menuHeight): всплывашка не растёт под содержимое.
   menuItems(r) {
     const archived = this.archive.filter((a) => r.ss.some((x) => x.name === a.space)).slice(0, 6);
-    return { archived, split: r.ss.length > 1, absent: r.ss.every((x) => x.absent && !x.codexIds?.length) };
+    return { archived, split: r.ss.length > 1, absent: r.ss.every((x) => x.absent && !x.items?.length && !x.ext?.length) };
   }
   menuHeight(r) {
     const m = this.menuItems(r);
@@ -747,7 +722,7 @@ export default class YggSidebar extends View {
   project(key, title, ss, conf, group, tabTerms, ps, kids, t) {
     const s = ss.find((x) => !x.machine) ?? ss[0];
     const folded = !this.popup && this.folded.has(key);
-    const all = ss.flatMap((sp) => (sp.tabs ?? []).filter((tab) => !this.pins.has(`s:${tab.id}`)).map((tab) => ({ s: sp, tab, info: this.session(tab, tabTerms, ps, kids) })));
+    const all = ss.flatMap((u) => u.items).filter((i) => !this.pins.has(`s:${i.tab.id}`));
     // Свой порядок, если его задали перетаскиванием; иначе в порядке появления вкладок.
     const items = byOrder(all, this.sorder[key] ?? [], (i) => i.tab.id);
     if (!this.sorder[key]?.length) this.sorder[key] = items.map((i) => i.tab.id);
@@ -867,7 +842,7 @@ export default class YggSidebar extends View {
     const icons = sections.flatMap(({ g, list }, gi) => [
       ...(gi ? [div().w(24).h(1).my(6).flex_none().bg(LINE)] : []),
       ...list.map(({ s, ss, title, conf }) => {
-        const items = ss.flatMap((sp) => (sp.tabs ?? []).map((tab) => ({ s: sp, tab, info: this.session(tab, tabTerms, ps, kids) })));
+        const items = ss.flatMap((u) => u.items);
         const st = top(items.map((i) => i.info.status).filter(Boolean));
         const active = ss.some((x) => x.active);
         // Серые значки, свой цвет только у проекта открытой сессии. Клик, как и наведение, — всплывашка с сессиями:
@@ -919,9 +894,20 @@ export default class YggSidebar extends View {
     const projects = this.cfg.projects ?? {};
     const groups = [...(this.cfg.groups ?? [])];
     const live = spaces();
-    this.remember(live);
-    // Проект без открытых сессий остаётся в панели пустым: пространство заведём, когда в нём что-то запустят.
-    const sp = this.catalog = projectCatalog(live, this.known, this.ext);
+    // Проекты из сессий: вкладка — в проекте папки своей сессии, внешние сессии — по своему репозиторию.
+    const infoOf = new Map();
+    const sp = this.catalog = sessionProjects({ live, known: this.known, ext: this.ext, cwdOf: (tab) => {
+      const info = this.session(tab, tabTerms, ps, kids);
+      infoOf.set(tab.id, info);
+      return info.cwd;
+    } });
+    for (const u of sp) for (const i of u.items) i.info = infoOf.get(i.tab.id);
+    // Проекты без открытых пространств — для окна новой сессии (ygg-new), только когда их состав поменялся.
+    if (!this.menu && !this.smenu && !this.popup) {
+      const pub = sp.filter((u) => u.absent).map(({ name, folder, machine, codexTitle }) => ({ id: null, name, folder, machine, codexTitle: codexTitle ?? null, absent: true }));
+      const sig = JSON.stringify(pub);
+      if (sig !== this.pubSig) { this.pubSig = sig; setShared("ygg.projectCatalog", pub); }
+    }
     // Пространства с одним видимым именем — один проект. Ключ хранения — имя главного (локального)
     // пространства, чтобы порядок, свёрнутость и закрепление не терялись.
     const byTitle = new Map();
@@ -936,7 +922,7 @@ export default class YggSidebar extends View {
     const sections = groups.map((g) => ({ g, list: rows.filter((r) => r.group === g)
       .sort((a, b) => Number(this.pins.has(`p:${b.s.name}`)) - Number(this.pins.has(`p:${a.s.name}`))) })).filter((x) => x.list.length);
     const pinned = [];
-    for (const s of sp) for (const tab of s.tabs ?? []) if (this.pins.has(`s:${tab.id}`)) pinned.push({ s, tab, info: this.session(tab, tabTerms, ps, kids) });
+    for (const u of sp) for (const i of u.items) if (this.pins.has(`s:${i.tab.id}`)) pinned.push(i);
     const pinnedSorted = byOrder(pinned, this.sorder.__pins ?? [], (i) => i.tab.id);
     if (this.menu) return this.menuView(rows, t);
     if (this.smenu) return this.sessionMenu(rows, tabTerms, ps, kids, t);
@@ -967,7 +953,7 @@ export default class YggSidebar extends View {
     // Свёрнутая группа показывает справа самое важное из своих сессий: ждущую или работающую видно и так.
     const header = (g, list = []) => {
       const shut = this.groupsFolded().has(g);
-      const lit = shut ? [...new Set(list.flatMap((r) => r.ss.flatMap((sp) => (sp.tabs ?? []).map((tab) => this.session(tab, tabTerms, ps, kids).status)))
+      const lit = shut ? [...new Set(list.flatMap((r) => r.ss.flatMap((u) => u.items.map((i) => i.info.status)))
         .filter((x) => x === "working" || x === "blocked"))] : [];
       return h_flex().id(`hdr-${g}`).h(26).px(8).pt(10).gap(4).flex_none().items_center().text_size(11).text_color(t.dim).cursor_pointer()
         .hover((st) => st.text_color(t.muted))

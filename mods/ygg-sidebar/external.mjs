@@ -120,7 +120,41 @@ function known() {
   return out;
 }
 
-const here = (desktop = desktopState()) => {
+// Проект сессии — git-репозиторий её папки, а не прописанная руками папка: worktree (DrumApp-worktrees/x,
+// .claude/worktrees/x) приводится к основному репозиторию через --git-common-dir. Ответ на папку запоминается в
+// ~/.cache/ygg-roots.json (папка, не ставшая репозиторием, — false), git зовётся только для новых папок.
+const ROOTS = path.join(H, ".cache/ygg-roots.json");
+// Папка не репозиторий: worktree задачи — к основному, чаты Codex (Documents/Codex/<дата>/<чат>) и черновики Claude
+// (scratch-workspaces/…) — каждые в один проект.
+const guessRoot = (c) => c.replace(/\/+$/, "").replace(/-worktrees\/[^/]+(\/.*)?$/, "").replace(/\/\.claude\/worktrees\/[^/]+(\/.*)?$/, "")
+  .replace(/^(\/.+\/Documents\/Codex)\/.*$/, "$1").replace(/^(\/.+\/Claude\/scratch-workspaces)\/.*$/, "$1");
+function gitRoot(c) {
+  try {
+    const d = execFileSync("git", ["-C", c, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return d ? (path.basename(d) === ".git" ? path.dirname(d) : d.replace(/\.git$/, "")) : false;
+  } catch { return false; }
+}
+function roots(cwds) {
+  let cache = {};
+  try { cache = JSON.parse(fs.readFileSync(ROOTS, "utf8")); } catch {}
+  const out = {};
+  let changed = false;
+  for (const c of new Set(cwds.filter((x) => typeof x === "string" && x.startsWith("/")))) {
+    if (!(c in cache)) { cache[c] = fs.existsSync(c) ? gitRoot(c) : false; changed = true; }
+    out[c] = cache[c] || guessRoot(c);
+  }
+  // Codex держит worktree в ~/.codex/worktrees/<id>/<имя репо> и удаляет его после работы: такая папка — тот же
+  // репозиторий с этим именем, если он нашёлся среди остальных папок.
+  const byName = new Map(Object.values(out).filter((r) => !r.includes("/.codex/worktrees/")).map((r) => [path.basename(r), r]));
+  for (const [c, r] of Object.entries(out)) {
+    const m = r.match(/\/\.codex\/worktrees\/[^/]+\/([^/]+)$/);
+    if (m && byName.has(m[1])) out[c] = byName.get(m[1]);
+  }
+  if (changed) try { fs.mkdirSync(path.dirname(ROOTS), { recursive: true }); fs.writeFileSync(ROOTS, JSON.stringify(cache)); } catch {}
+  return out;
+}
+
+const here = (desktop = desktopState(), extra = []) => {
   const items = [];
   const projects = [];
   try { items.push(...codex(desktop, projects)); } catch {}
@@ -130,18 +164,20 @@ const here = (desktop = desktopState()) => {
     }
   }
   for (const f of [claude, dsh]) { try { items.push(...f()); } catch {} }
-  return { items, projects, known: known(), home: H };
+  return { items, projects, known: known(), home: H, roots: roots([...items.map((e) => e.cwd), ...projects.map((p) => p.folder), ...extra]) };
 };
 
+// --cwds <JSON {машина: [папки]}> (машина "" — этот Mac): папки вкладок Herdr, чтобы панель знала и их проекты.
+const cwdsArg = (() => { const i = process.argv.indexOf("--cwds"); try { return i >= 0 ? JSON.parse(process.argv[i + 1]) : {}; } catch { return {}; } })();
 if (process.argv.includes("--here")) {
-  process.stdout.write(JSON.stringify(here()));
+  process.stdout.write(JSON.stringify(here(undefined, cwdsArg[""] ?? [])));
   process.exit(0);
 }
 const me = fs.readFileSync(new URL(import.meta.url), "utf8");
 const PATH = `/opt/homebrew/bin:/usr/local/bin:${H}/.local/bin:/usr/bin:/bin`;
 const desktop = desktopState();
 const machines = {};
-const names = process.argv.slice(2).filter((x) => !x.startsWith("-"));
+const names = process.argv.slice(2).filter((x, i, a) => !x.startsWith("-") && a[i - 1] !== "--cwds");
 let hosts = {};
 try {
   const listing = JSON.parse(execFileSync("hc", ["machine", "ls", "--json"], { env: { ...process.env, PATH }, timeout: 4000 }));
@@ -149,7 +185,7 @@ try {
 } catch {}
 for (const m of names) {
   try {
-    const raw = execFileSync("hc", ["exec", "--on", m, "sh", "-c", 'exec node --input-type=module -e "$0" -- --here', me],
+    const raw = execFileSync("hc", ["exec", "--on", m, "sh", "-c", 'exec node --input-type=module -e "$0" -- --here --cwds "$1"', me, JSON.stringify({ "": cwdsArg[m] ?? [] })],
       { env: { ...process.env, PATH }, timeout: 20000, maxBuffer: 1 << 24 }).toString();
     machines[m] = JSON.parse(raw);
   } catch { machines[m] = null; }
@@ -165,4 +201,4 @@ for (const [machine, data] of Object.entries(machines)) {
     if (remoteProjects.some((p) => p.machine === machine && p.id === assignment?.projectId)) thread.projectId = assignment.projectId;
   }
 }
-process.stdout.write(JSON.stringify({ mac: here(desktop), machines, remoteProjects }));
+process.stdout.write(JSON.stringify({ mac: here(desktop, cwdsArg[""] ?? []), machines, remoteProjects }));
