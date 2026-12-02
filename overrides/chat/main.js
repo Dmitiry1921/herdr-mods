@@ -1502,6 +1502,7 @@ export default class HerdrChat extends View {
     if (this.quoteOverlay) closeOverlay(this.quoteOverlay);
     const at = { x: sel.position.x, y: sel.position.y + 10 };
     this.quoteOverlay = openOverlay({ mod: MOD, kind: "popup", width: BAR.w, height: BAR.h, at, props: { quoteBar: { chat: this.chat, text, at } } });
+    cx.notify(); // без перерисовки окно появлялось только на следующем кадре (после прокрутки)
   }
   takeQuote(cx) {
     const cmd = shared("ygg.quoteCmd");
@@ -1513,16 +1514,15 @@ export default class HerdrChat extends View {
     });
   }
 
-  // ygg: цитата сообщения в поле ввода «> …». TextView не отдаёт выделение, поэтому кусок берётся из буфера: выделил,
+  // ygg: цитата сообщения плашкой над полем ввода. Кнопка под сообщением берёт кусок из буфера: выделил,
   // ⌘C, «Цитировать». Буфер, которого в сообщении нет (сравнение без разметки и пробелов), не в счёт: тогда всё сообщение.
   quote(text, cx, exact = false, reply = "") {
     const flat = (x) => x.replace(/[*_`#>|]/g, "").replace(/\s+/g, " ").trim();
     const clip = exact ? "" : (cx.read_from_clipboard?.() ?? "").trim();
     let frag = clip && flat(clip).length > 1 && flat(text).includes(flat(clip)) ? clip : text.trim();
     if (frag.length > 1200) frag = `${frag.slice(0, 1200).replace(/\s+\S*$/, "")} …`;
-    const q = frag.split("\n").map((l) => (l.trim() ? `> ${l}` : ">")).join("\n");
-    const now = this.composer.value.replace(/\s+$/, "");
-    this.composer.set(`${now ? `${now}\n\n` : ""}${q}\n\n${reply ? `${reply}\n\n` : ""}`);
+    // Плашкой над полем ввода, как у Claude (composer.quotes), а не текстом «> …» в самом поле.
+    this.composer.quotes.push({ text: frag, reply: reply.trim() });
     this.composer.focus();
     cx.notify();
   }

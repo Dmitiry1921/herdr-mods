@@ -84,6 +84,7 @@ export class Composer {
     this.onRemoveChip = onRemoveChip;
     this.value = "";
     this.cursor = 0; // where the last edit ended: the state has no getter for it
+    this.quotes = []; // ygg: цитаты из ответа агента {text, reply}: плашками над полем, в сообщение — при отправке
     this.chips = []; // {path, size, label, pending}: `size` as the host reads it (protocol.md v3.7), else null
     this.menu = null; // {kind: "slash"|"files", query, items, sel, start}
     this.history = null; // {list, i, text}
@@ -132,7 +133,15 @@ export class Composer {
   // What to send: a skill pill becomes the message's leading `/command`, the
   // rest follows (a pill inside the text leaves its name there). Null when
   // the text has more than one skill: an agent runs one skill per message.
+  // ygg: цитаты уходят перед текстом, как у Claude: «<!-- reply N -->», цитата «> …», под ней ответ, если он есть.
   message() {
+    const base = this.messageText();
+    if (base === null || !this.quotes.length) return base;
+    const blocks = this.quotes.map((q, i) => `<!-- reply ${i + 1} -->\n${q.text.split("\n").map((l) => (l.trim() ? `> ${l}` : ">")).join("\n")}${q.reply ? `\n\n${q.reply}` : ""}`);
+    return [...blocks, base.trim()].filter(Boolean).join("\n\n");
+  }
+
+  messageText() {
     const text = this.value;
     const pills = this.skillPills();
     if (pills.length > 1) return null;
@@ -258,6 +267,7 @@ export class Composer {
   clear() {
     this.set("");
     this.chips = [];
+    this.quotes = [];
     this.menu = null;
     this.history = null;
   }
@@ -350,7 +360,16 @@ export class Composer {
     wrap = wrap.child(Textarea.new(this.ta).w_full().px(6).pt(10).pb(8).text_size(14.5).text_color(t.foreground).bg(alpha(t.background, 0))
       .token((tok, _cx) => skillPillEl(tok, t)));
     const working = c.working;
-    const typed = Boolean(this.value.trim() || this.chips.length);
+    const typed = Boolean(this.value.trim() || this.chips.length || this.quotes.length);
+    // Цитаты как у Claude: строка со стрелкой ответа, цитата в кавычках, «С ответом», если ответ уже написан, и ×.
+    const quotes = this.quotes.map((q, i) => h_flex().id(`quote-${i}`).h(34).px(10).gap(8).items_center().rounded(10).bg(alpha(t.foreground, 0.05))
+      .text_size(13).text_color(t.muted)
+      .child(icon("reply", 14))
+      .child(div().flex_1().min_w(0).truncate().child(`«${q.text.replace(/\s+/g, " ")}»`))
+      .when(Boolean(q.reply), (e) => e.child(div().id(`quote-r-${i}`).flex_none().px(8).py(2).rounded(8).bg(alpha(t.foreground, 0.08)).text_size(12)
+        .tooltip(q.reply).child("С ответом")))
+      .child(div().id(`quote-x-${i}`).flex_none().cursor_pointer().rounded(4).hover((s) => s.text_color(t.foreground).bg(t.hover))
+        .tooltip("Убрать цитату. Клик — убрать").on_click((_e, cx) => { cx.stop_propagation(); this.quotes.splice(i, 1); cx.notify(); }).child(icon("x", 13))));
     const stop = working && !typed;
     // Как блок ввода Claude: залитая карточка, «+» слева, справа ↵ и микрофон; превью вложений сверху.
     const round = (id) => h_flex().id(id).flex_none().size(32).rounded(10).items_center().justify_center().cursor_pointer();
@@ -371,6 +390,7 @@ export class Composer {
       .child(busy ? spinner(14, t.muted) : rec ? icon("square", 11) : icon("mic", 17));
     return v_flex().w_full().rounded(18).border_1().bg(t.input)
       .border_color(alpha(t.foreground, this.focused ? 0.16 : 0.07))
+      .when(quotes.length > 0, (e) => e.child(v_flex().px(10).pt(10).gap(6).children(quotes)))
       .when(chips.length > 0, (e) => e.child(h_flex().px(14).pt(12).gap(8).flex_wrap().children(chips)))
       .child(h_flex().w_full().pl(8).pr(8).py(6).gap(4).items_end()
         .child(h_flex().h(36).items_center().child(plus))
