@@ -1498,13 +1498,20 @@ export default class HerdrChat extends View {
   // Снятое выделение её не закрывает: она сама забирает фокус, и текст сразу сообщает «выделения нет».
   onSelect(sel, cx) {
     const text = sel?.text?.trim();
-    if (!text || !sel.position) return;
-    if (this.quoteOverlay) closeOverlay(this.quoteOverlay);
-    const at = { x: sel.position.x, y: sel.position.y + 10 };
-    this.quoteOverlay = openOverlay({ mod: MOD, kind: "popup", width: BAR.w, height: BAR.h, at, props: { quoteBar: { chat: this.chat, text, at } } });
-    // Herdr рисует новое окно-всплывашку только на следующем событии ввода: без толчка она появлялась после прокрутки
-    // колесом. Смена shared перерисовывает все моды, а с ними и окно.
-    cx.spawn(async (cx) => { for (const ms of [16, 120]) { await cx.sleep(ms); setShared("ygg.quoteTick", Date.now()); } });
+    if (!text) return;
+    // Двойной и тройной клик (слово, абзац) приходят без позиции или посреди серии кликов: открываем у курсора и
+    // через 150 мс, чтобы следующий клик серии не закрыл окно и показалось последнее выделение.
+    const at = sel.position ? { x: sel.position.x, y: sel.position.y + 10 } : "pointer";
+    const n = (this.quoteSeq = (this.quoteSeq ?? 0) + 1);
+    cx.spawn(async (cx) => {
+      await cx.sleep(150);
+      if (n !== this.quoteSeq) return;
+      if (this.quoteOverlay) closeOverlay(this.quoteOverlay);
+      this.quoteOverlay = openOverlay({ mod: MOD, kind: "popup", width: BAR.w, height: BAR.h, at, props: { quoteBar: { chat: this.chat, text, at } } });
+      // Herdr рисует новое окно-всплывашку только на следующем событии ввода: без толчка она появлялась после
+      // прокрутки колесом. Смена shared перерисовывает все моды, а с ними и окно.
+      for (const ms of [16, 120]) { await cx.sleep(ms); setShared("ygg.quoteTick", Date.now()); }
+    });
   }
   takeQuote(cx) {
     const cmd = shared("ygg.quoteCmd");
