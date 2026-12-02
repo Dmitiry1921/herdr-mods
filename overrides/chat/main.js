@@ -1496,10 +1496,12 @@ export default class HerdrChat extends View {
   // ygg: выделил текст в чате — у конца выделения всплывашка, как в Claude: «Цитировать» кладёт выделенное в поле
   // ввода, микрофон — то же и сразу диктовка ответа. Всплывашка — отдельная копия мода (окно Herdr), свой чат она
   // находит по id через shared «ygg.quoteCmd».
+  // Снятое выделение всплывашку не закрывает: она сама забирает фокус, и текст сразу сообщает «выделения нет»
+  // (так она закрывалась, не успев показаться). Её закрывает клик мимо или следующее выделение.
   onSelect(sel, cx) {
-    if (this.quoteOverlay) { closeOverlay(this.quoteOverlay); this.quoteOverlay = null; }
     const text = sel?.text?.trim();
     if (!text || !sel.position) return;
+    if (this.quoteOverlay) closeOverlay(this.quoteOverlay);
     this.quoteOverlay = openOverlay({ mod: MOD, kind: "popup", width: 176, height: 40, at: { x: sel.position.x, y: sel.position.y + 10 },
       props: { quoteBar: { chat: this.chat, text } } });
   }
