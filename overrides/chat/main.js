@@ -42,6 +42,7 @@ import { Timeline } from "./timeline.js";
 import { lineOf, planProgress, row, samePlan } from "./cards.js";
 import { buildRows, cardLive, defaultOpen, groupCards } from "./rows.js";
 import { space } from "./space.js";
+import { setOnSelect } from "./rich.js";
 import { branchChip, emptyState, footerControls, planStrip, queueChips, queueLabels, widgetTray } from "./chrome.js";
 import { openFile } from "./files.js";
 import { Composer } from "./composer.js";
@@ -80,6 +81,7 @@ export default class HerdrChat extends View {
       this.termbar = new TermBar(p.termbar, cx);
       return;
     }
+    if (p.quoteBar) { this.quoteBar = p.quoteBar; return; } // ygg: всплывашка над выделением (quoteBarView)
     this.chat = p.chat ?? "c-unknown";
     // A sub-agent's chat (docs/dev/research/subagent-chat.md): its host is another agent's child, started
     // with `hc run` (bin/herdr-chat-subagent), and is the parent's to end. This view never starts, kills,
@@ -1491,11 +1493,41 @@ export default class HerdrChat extends View {
     this.flash(`Copied ${text.length} character${text.length === 1 ? "" : "s"}`, cx);
   }
 
+  // ygg: выделил текст в чате — у конца выделения всплывашка, как в Claude: «Цитировать» кладёт выделенное в поле
+  // ввода, микрофон — то же и сразу диктовка ответа. Всплывашка — отдельная копия мода (окно Herdr), свой чат она
+  // находит по id через shared «ygg.quoteCmd».
+  onSelect(sel, cx) {
+    if (this.quoteOverlay) { closeOverlay(this.quoteOverlay); this.quoteOverlay = null; }
+    const text = sel?.text?.trim();
+    if (!text || !sel.position) return;
+    this.quoteOverlay = openOverlay({ mod: MOD, kind: "popup", width: 176, height: 40, at: { x: sel.position.x, y: sel.position.y + 10 },
+      props: { quoteBar: { chat: this.chat, text } } });
+  }
+  quoteBarView() {
+    const t = theme(), q = this.quoteBar;
+    const send = (dictate) => () => { setShared("ygg.quoteCmd", { chat: q.chat, text: q.text, dictate, n: Date.now() }); closeOverlay(props()?.overlay); };
+    const btn = (id) => h_flex().id(id).h(28).px(10).gap(6).items_center().rounded(6).cursor_pointer().hover((st) => st.bg(t.hover ?? alpha(t.foreground, 0.08)));
+    return h_flex().size_full().px(4).gap(2).items_center().bg(t.popover ?? t.background).text_size(13).text_color(t.foreground)
+      .child(btn("quote-sel").tooltip("Цитировать. Клик — выделенное в поле ввода").on_click(send(false)).child(icon("text-quote", 14)).child("Цитировать"))
+      .child(div().w(1).h(18).bg(t.border))
+      .child(btn("quote-mic").tooltip("Ответить голосом. Клик — цитата в поле ввода и диктовка").on_click(send(true)).child(icon("mic", 15)));
+  }
+  takeQuote(cx) {
+    const cmd = shared("ygg.quoteCmd");
+    if (!cmd || cmd.chat !== this.chat || cmd.n === this.lastQuote || cmd.n < (this.bornAt ??= Date.now())) return;
+    this.lastQuote = cmd.n;
+    cx.spawn(async (cx) => {
+      this.quote(cmd.text, cx, true);
+      if (cmd.dictate && this.composer.dict !== "rec") this.composer.dictate(cx);
+      cx.notify();
+    });
+  }
+
   // ygg: цитата сообщения в поле ввода «> …». TextView не отдаёт выделение, поэтому кусок берётся из буфера: выделил,
   // ⌘C, «Цитировать». Буфер, которого в сообщении нет (сравнение без разметки и пробелов), не в счёт: тогда всё сообщение.
-  quote(text, cx) {
+  quote(text, cx, exact = false) {
     const flat = (x) => x.replace(/[*_`#>|]/g, "").replace(/\s+/g, " ").trim();
-    const clip = (cx.read_from_clipboard?.() ?? "").trim();
+    const clip = exact ? "" : (cx.read_from_clipboard?.() ?? "").trim();
     let frag = clip && flat(clip).length > 1 && flat(text).includes(flat(clip)) ? clip : text.trim();
     if (frag.length > 1200) frag = `${frag.slice(0, 1200).replace(/\s+\S*$/, "")} …`;
     const q = frag.split("\n").map((l) => (l.trim() ? `> ${l}` : ">")).join("\n");
@@ -1984,7 +2016,7 @@ export default class HerdrChat extends View {
   }
 
   close() {
-    if (this.viewer || this.termbar) return;
+    if (this.viewer || this.termbar || this.quoteBar) return;
     owners.delete(this.uid);
     // A sub-agent's host is its parent's: closing its peek or its tab leaves it running.
     if (this.sub || hostTerminal(this.chat)?.parent) {
@@ -2291,6 +2323,9 @@ export default class HerdrChat extends View {
     this.saveDraft();
     if (this.viewer) return this.viewer.render(cx);
     if (this.termbar) return this.termbar.render(cx);
+    if (this.quoteBar) return this.quoteBarView();
+    this.takeQuote(cx);
+    setOnSelect((sel, cx) => this.onSelect(sel, cx));
     // The host's hidden pane took the focus (agent.focus, the agents list, cmd-]): a
     // focus change re-renders, so give it back now, not on the next tick.
     const fp = focused()?.pane;

@@ -41,8 +41,16 @@ async function openLink(url, base) {
   }
 }
 
-export const prose = (id, text, base = null) => TextView.markdown(id, text).selectable(true)
-  .on_link_click((url) => { void openLink(url, base); });
+// ygg: выделение в тексте — всплывашка «Цитировать» у его конца (main.js onSelect). Обработчик ставит чат на время
+// своей отрисовки; элемент запоминает его при создании, поэтому чужой чат его не перехватит.
+let onSelect = null;
+export const setOnSelect = (f) => { onSelect = f; };
+export const prose = (id, text, base = null) => {
+  const h = onSelect;
+  return TextView.markdown(id, text).selectable(true)
+    .on_link_click((url) => { void openLink(url, base); })
+    .on_selection_change((sel, cx) => h?.(sel, cx));
+};
 
 // Markdown → the chunks drawn one TextView each, so the space between
 // paragraphs, lists, tables and headings is ours (space.js), not the
