@@ -10,7 +10,7 @@ import * as fs from "fs/promises";
 import { alpha, icon, spinner, MOD } from "./util.js";
 
 const RUN = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); exec "${n:-node}" "$0" "$@"';
-export const BAR = { w: 300, h: 40 }, BOX = { w: 440, h: 156 };
+export const BAR = { w: 244, h: 40 }, BOX = { w: 440, h: 156 };
 
 export class QuoteBar {
   constructor(p, cx) {
@@ -75,7 +75,7 @@ export class QuoteBar {
       .hover((st) => st.bg(t.hover ?? alpha(t.foreground, 0.08))).tooltip(tip).on_click((_e, cx) => act(cx));
     const bg = t.popover ?? t.background;
     if (!p.box) {
-      return h_flex().size_full().px(4).gap(2).items_center().bg(bg).text_size(13).text_color(t.foreground)
+      return h_flex().size_full().px(4).gap(2).items_center().justify_center().bg(bg).text_size(13).text_color(t.foreground)
         .child(btn("q-reply", "Ответить на выделенное. Клик — поле для ответа", () => this.open(false)).child(icon("reply", 14)).child("Ответить"))
         .child(btn("q-quote", "Цитировать. Клик — выделенное в поле ввода", () => this.send("")).child(icon("text-quote", 14)).child("Цитировать"))
         .child(div().w(1).h(18).bg(t.border))
