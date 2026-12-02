@@ -1,9 +1,11 @@
 // Диктовка с текстом по ходу речи. node dictate.mjs <base>
-// ffmpeg пишет микрофон в <base>.pcm, whisper-server держит модель в памяти и раз в долю секунды
-// распознаёт всё записанное: текст лежит в <base>.txt и растёт, пока говоришь.
+// ffmpeg пишет микрофон в <base>.pcm, whisper-server держит модель в памяти. Готовая фраза (до паузы) распознаётся
+// один раз и больше не меняется, раз в долю секунды заново распознаётся только текущая: текст в <base>.txt растёт
+// с конца, как диктовка в Claude, а не переписывается целиком (раньше каждый проход брал запись с начала, и середина
+// текста менялась, пока говоришь: «4,89» терялось через минуту).
+// Звук на старте и на стопе — системные звуки macOS.
 // Файл <base>.stop — остановить: последний проход, <base>.done. Ошибка — <base>.err.
 // Общий для чата (overrides/chat/composer.js) и окна новой сессии (ygg-new).
-// ponytail: каждый проход распознаёт запись целиком (минута речи ~2 с на M4); если станет медленно — фиксировать готовые куски.
 import fs from "node:fs";
 import os from "node:os";
 import { spawn } from "node:child_process";
@@ -23,11 +25,15 @@ for (const e of ["pcm", "txt", "stop", "done", "err", "lvl"]) fs.rmSync(`${base}
 
 const port = 47600 + Math.floor(Math.random() * 300);
 const server = spawn("whisper-server", ["-m", MODEL, "-l", "ru", "--host", "127.0.0.1", "--port", String(port)], { env, stdio: "ignore" });
+// Звук старта — до микрофона, чтобы не попал в запись.
+const ding = (name) => new Promise((r) => { const p = spawn("afplay", ["-v", "0.5", `/System/Library/Sounds/${name}.aiff`], { stdio: "ignore" }); p.on("exit", r); p.on("error", r); });
+if (!process.env.DICTATE_FILE) await ding("Tink");
 const mic = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", ...(process.env.DICTATE_FILE ? ["-re", "-i", process.env.DICTATE_FILE] : ["-f", "avfoundation", "-i", ":default"]), "-ac", "1", "-ar", String(RATE), "-f", "s16le", "-flush_packets", "1", "-y", `${base}.pcm`], { env, stdio: ["ignore", "ignore", "pipe"] });
 let micErr = "";
 mic.stderr.on("data", (d) => { micErr += d; });
 const micDone = new Promise((r) => mic.on("exit", r));
-const end = (err) => {
+const end = async (err) => {
+  if (!process.env.DICTATE_FILE) await ding(err ? "Basso" : "Pop");
   if (err) put("err", err);
   try { server.kill(); } catch {}
   try { mic.kill("SIGINT"); } catch {}
@@ -36,7 +42,7 @@ const end = (err) => {
   put("done", "1");
   process.exit(0);
 };
-setTimeout(() => end("Запись дольше 15 минут"), 15 * 60000).unref();
+setTimeout(() => void end("Запись дольше 15 минут"), 15 * 60000).unref();
 
 function wav(pcm) {
   const h = Buffer.alloc(44);
@@ -45,17 +51,44 @@ function wav(pcm) {
   h.writeUInt32LE(RATE * BYTES, 28); h.writeUInt16LE(BYTES, 32); h.writeUInt16LE(16, 34); h.write("data", 36); h.writeUInt32LE(pcm.length, 40);
   return Buffer.concat([h, pcm]);
 }
-async function hear() {
-  let pcm;
-  try { pcm = fs.readFileSync(`${base}.pcm`); } catch { return null; }
-  pcm = pcm.subarray(0, pcm.length - (pcm.length % BYTES));
-  if (pcm.length < RATE * BYTES * 0.3) return { len: pcm.length, text: "" };
+// Громкость кадров по 50 мс в дБ.
+const FRAME = RATE * BYTES * 0.05;
+function dbs(pcm, from) {
+  const out = [];
+  for (let o = from; o + FRAME <= pcm.length; o += FRAME) {
+    let sum = 0; for (let i = o; i < o + FRAME; i += 2) { const v = pcm.readInt16LE(i) / 32768; sum += v * v; }
+    out.push(20 * Math.log10(Math.sqrt(sum / (FRAME / 2)) || 1e-9));
+  }
+  return out;
+}
+// Порог тишины: шум комнаты (10-й процентиль) + 10 дБ, в пределах -50…-35 дБ.
+const quiet = (d) => Math.min(-35, Math.max(-50, ([...d].sort((a, b) => a - b)[Math.floor(d.length * 0.1)] ?? -60) + 10));
+// Где кончается готовая фраза: середина первой паузы от 0,6 с после 3 с речи; без пауз дольше 25 с — самое тихое
+// место последних 5 с. 0 — фраза ещё идёт.
+function cut(pcm, from) {
+  const d = dbs(pcm, from);
+  if (d.length < 60) return 0;
+  const th = quiet(d);
+  for (let i = 60, run = 0; i < d.length; i++) { run = d[i] < th ? run + 1 : 0; if (run >= 12) return from + (i - 6) * FRAME; }
+  if (d.length < 500) return 0;
+  let best = d.length - 100;
+  for (let i = best; i < d.length - 1; i++) if (d[i] + d[i + 1] < d[best] + d[best + 1]) best = i;
+  return from + best * FRAME;
+}
+const read = () => { try { const b = fs.readFileSync(`${base}.pcm`); return b.subarray(0, b.length - (b.length % BYTES)); } catch { return null; } };
+let done = "";
+const join = (a, b) => [a, b].filter(Boolean).join(" ");
+// Распознать кусок записи. Готовый текст идёт подсказкой: whisper продолжает фразу, а не начинает заново.
+async function hear(pcm) {
+  if (pcm.length < RATE * BYTES * 0.3) return "";
+  const d = dbs(pcm, 0);
+  if (Math.max(...d) < Math.max(quiet(d), -45)) return ""; // тишина: whisper на ней выдумывает «Продолжение следует»
   const form = new FormData();
   form.append("file", new Blob([wav(pcm)], { type: "audio/wav" }), "a.wav");
   form.append("response_format", "text");
+  if (done) form.append("prompt", done.slice(-200));
   const r = await fetch(`http://127.0.0.1:${port}/inference`, { method: "POST", body: form });
-  const text = (await r.text()).replace(/\[[^\]]*\]/g, "").replace(/\s+/g, " ").trim();
-  return { len: pcm.length, text };
+  return (await r.text()).replace(/\[[^\]]*\]/g, "").replace(/\s+/g, " ").trim();
 }
 
 // Громкость для волны под полем ввода: раз в 80 мс громкость последних 50 мс записи, последние 48 значений 0..1 в <base>.lvl.
@@ -79,18 +112,25 @@ setInterval(() => {
 // Модель грузится около секунды: пока её нет, запись уже идёт.
 let up = false;
 for (let i = 0; i < 120 && !up; i++) { try { await fetch(`http://127.0.0.1:${port}/`); up = true; } catch { await sleep(100); } }
-if (!up) end("Не поднялся whisper-server");
+if (!up) await end("Не поднялся whisper-server");
 
-let last = 0;
+let last = 0, from = 0;
+// Сначала дописать готовые фразы (каждая — один раз), потом текущую. Показывается готовое + текущее.
+async function pass(final) {
+  const pcm = read();
+  if (!pcm) return;
+  for (let c; !final && (c = cut(pcm, from)); from = c) done = join(done, await hear(pcm.subarray(from, c)));
+  last = pcm.length;
+  put("txt", join(done, await hear(pcm.subarray(from))));
+}
 while (!fs.existsSync(`${base}.stop`)) {
-  if (mic.exitCode !== null) { if (!last) end(micErr.trim() ? "Нет записи: разреши Herdr микрофон в настройках macOS" : "Запись оборвалась"); break; }
+  if (mic.exitCode !== null) { if (!last) await end(micErr.trim() ? "Нет записи: разреши Herdr микрофон в настройках macOS" : "Запись оборвалась"); break; }
   let size = 0;
   try { size = fs.statSync(`${base}.pcm`).size; } catch {}
-  if (size - last >= RATE * BYTES * 0.4) {
-    try { const h = await hear(); if (h) { last = h.len; put("txt", h.text); } } catch {}
-  } else await sleep(150);
+  if (size - last >= RATE * BYTES * 0.4) { try { await pass(false); } catch {} }
+  else await sleep(150);
 }
 mic.kill("SIGINT");
 await Promise.race([micDone, sleep(2000)]);
-try { const h = await hear(); if (h) put("txt", h.text); } catch {}
-end(fs.existsSync(`${base}.txt`) && fs.readFileSync(`${base}.txt`, "utf8") ? null : "Не расслышал");
+try { await pass(true); } catch {}
+await end(fs.existsSync(`${base}.txt`) && fs.readFileSync(`${base}.txt`, "utf8") ? null : "Не расслышал");
