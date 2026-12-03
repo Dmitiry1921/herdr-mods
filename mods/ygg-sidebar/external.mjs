@@ -45,6 +45,7 @@ function codex(desktop, projects) {
       const roots = db.prepare("select p.id, p.name, r.path from projects p join project_roots r on r.project_id = p.id order by p.position, r.position").all();
       for (const r of roots) projects.push({ id: r.id, title: r.name, folder: r.path });
     }
+    for (const r of db.prepare("select id from threads where archived = 1").all()) gone.push(r.id);
     const hasProject = db.prepare("pragma table_info(threads)").all().some((c) => c.name === "project_id");
     const rows = db.prepare(`select id, name, title, cwd, updated_at, created_at, ${hasProject ? "project_id" : "null as project_id"} from threads
       where archived = 0 and (first_user_message <> '' or title <> '') and source not like '{%' and source <> 'exec'
@@ -57,6 +58,9 @@ function codex(desktop, projects) {
     });
   } finally { db.close(); }
 }
+
+// Сессии, которые пользователь заархивировал в приложениях Claude и Codex: их спящие вкладки панель закрывает.
+const gone = [];
 
 function claude() {
   const root = path.join(H, "Library/Application Support/Claude/claude-code-sessions");
@@ -73,6 +77,7 @@ function claude() {
         const s = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
         const at = s.lastActivityAt ?? s.createdAt ?? 0;
         if (s.cliSessionId) cli.set(s.sessionId, s.cliSessionId);
+        if (s.isArchived && s.cliSessionId) gone.push(s.cliSessionId);
         if (s.isArchived || at < since || !s.cliSessionId || !s.cwd) continue;
         out.push({ kind: "claude", id: s.cliSessionId, title: s.title || "Без названия", cwd: s.cwd, at, born: s.createdAt ?? at, busy: running.has(s.cliSessionId), from: s.spawnedFrom?.sessionId ?? null });
       } catch {}
@@ -164,7 +169,7 @@ const here = (desktop = desktopState(), extra = []) => {
     }
   }
   for (const f of [claude, dsh]) { try { items.push(...f()); } catch {} }
-  return { items, projects, known: known(), home: H, roots: roots([...items.map((e) => e.cwd), ...projects.map((p) => p.folder), ...extra]) };
+  return { items, projects, gone, known: known(), home: H, roots: roots([...items.map((e) => e.cwd), ...projects.map((p) => p.folder), ...extra]) };
 };
 
 // --cwds <JSON {машина: [папки]}> (машина "" — этот Mac): папки вкладок Herdr, чтобы панель знала и их проекты.

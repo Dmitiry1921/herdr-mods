@@ -547,6 +547,26 @@ export default class YggSidebar extends View {
       .child(svg(`${ICONS}/pin.svg`).size(12).text_color(on ? t.foreground : t.dim));
   }
 
+  // Сессия заархивирована в приложении Claude или Codex: её вкладка на этом Mac закрывается, панель не держит
+  // протухшие сессии. Только спящие и чаты без работающего агента, кроме той, что сейчас перед глазами. Вернуть:
+  // разархивировать в Claude или Codex, сессия снова появится в проекте.
+  sweep(sp) {
+    const gone = this.ext?.mac?.gone;
+    if (!gone?.length || this.swept === this.ext.stamp) return;
+    this.swept = this.ext.stamp;
+    const ids = new Set(gone);
+    const chatSid = new Map([...(this.ext.mac.known ?? []).filter((k) => typeof k !== "string").map((k) => [k.chat, k.id]), ...(this.chatIds ?? [])]);
+    // Вкладку, открытую уже на архивной сессии (вернул её чатом сам), не трогаем: архив был до неё.
+    const first = !this.wasGone;
+    this.wasGone ??= new Map();
+    for (const u of sp) for (const { s, tab, info } of u.items) {
+      const id = info && (info.sleepId ?? chatSid.get(info.chatId));
+      if (!this.wasGone.has(tab.id)) this.wasGone.set(tab.id, !first && Boolean(id && ids.has(id)));
+      if (s.machine || !info || info.status || (tab.active && s.active) || this.wasGone.get(tab.id)) continue;
+      if (id && ids.has(id)) run("tab.close", { id: tab.id, confirmed: true });
+    }
+  }
+
   // Что за сессия во вкладке: агент, статус, спит ли, id сессии для чата.
   session(tab, tabTerms, ps, kids) {
     const ts = tabTerms.get(tab.id) ?? [];
@@ -902,6 +922,7 @@ export default class YggSidebar extends View {
       return info.cwd;
     } });
     for (const u of sp) for (const i of u.items) i.info = infoOf.get(i.tab.id);
+    if (!this.menu && !this.smenu && !this.popup) this.sweep(sp);
     // Проекты без открытых пространств — для окна новой сессии (ygg-new), только когда их состав поменялся.
     if (!this.menu && !this.smenu && !this.popup) {
       const pub = sp.filter((u) => u.absent).map(({ name, folder, machine, codexTitle }) => ({ id: null, name, folder, machine, codexTitle: codexTitle ?? null, absent: true }));
