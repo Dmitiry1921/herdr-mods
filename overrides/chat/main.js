@@ -839,7 +839,13 @@ export default class HerdrChat extends View {
       this.composer.focus();
       this.req("ack_editor_text", {}, cx);
     } else if (s.editorText == null) this.editorAcked = null;
-    if (this.composer.menu?.kind === "slash") this.updateMenu(cx);
+    // ygg: «/» набрали, пока агент не прислал список команд (он поднимается): меню не открылось и не открывалось,
+    // пока не нажмёшь ещё клавишу (пользователь, 07.12.2026: «не всегда работают подсказки слэш-команд»). Пришёл
+    // список — меню открывается само; закрытое по Esc при том же списке не лезет снова.
+    const cmds = (s.commands ?? []).length;
+    const fresh = cmds !== this.cmdsSeen;
+    this.cmdsSeen = cmds;
+    if (this.composer.menu?.kind === "slash" || (fresh && !this.composer.menu && this.composer.wanted()?.kind === "slash")) this.updateMenu(cx);
     // The strip's steps stay open while the same plan is on, not for the next one.
     if (!samePlan(this.planShown, s.plan)) this.planOpen = false;
     this.planShown = s.plan;

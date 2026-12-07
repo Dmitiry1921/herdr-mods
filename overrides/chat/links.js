@@ -193,12 +193,21 @@ export class Links {
     const capFill = (text) => div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(text);
     const link = (url, label, color = TONE.link) => div().id(`ln-${n++}`).flex_none().text_color(color).cursor_pointer().hover((s) => s.underline())
       .on_click((_e, _cx) => openUrl(url)).child(label);
-    // значок с подсказкой «что это»; anim: spin — крутится (сборка), breathe — дышит (идёт, создаётся)
+    // значок с подсказкой «что это»; anim: spin — крутится (сборка, 1,4 с), breathe — дышит (идёт, создаётся, 1,6 с),
+    // flask — колба идущего прогона, как на карточке доски: жидкость пульсирует, вся колба дышит. Анимации — свои у GPUI
+    // (Herdr рисует нативно, SVG-анимацию <animate> из мода Claude он не исполняет): вращение, прозрачность, размер, место.
     const mark = (name, tone, tip, size = 13, anim = null) => {
-      let el = svg(`mods/${MOD}/icons/${name}.svg`).size(size).flex_none().text_color(TONE[tone] ?? tone);
+      const color = TONE[tone] ?? tone;
+      let el = svg(`mods/${MOD}/icons/${name}.svg`).size(size).flex_none().text_color(color);
       if (anim === "spin") el = el.spin(1400);
-      const box = div().id(`mk-${n++}`).flex_none().flex().items_center().child(el).when(Boolean(tip), (e) => e.tooltip(tip));
-      return anim === "breathe" ? box.loop("opacity", { from: 0.3, to: 1, period: 1600 }) : box;
+      const box = div().id(`mk-${n++}`).relative().flex_none().flex().items_center().child(el).when(Boolean(tip), (e) => e.tooltip(tip));
+      if (anim === "flask") {
+        // жидкость в нижней трети колбы (look.ts launchIcon: M7 15h10l2.5 4.6… в поле 24×24)
+        const k = size / 24;
+        box.child(div().absolute().left(Math.round(5 * k)).top(Math.round(15 * k)).w(Math.round(14 * k)).h(Math.max(2, Math.round(5.5 * k))).rounded(1)
+          .bg(color).loop("opacity", { from: 0.25, to: 0.7, period: 1600 }));
+      }
+      return anim === "breathe" || anim === "flask" ? box.loop("opacity", { from: 0.3, to: 1, period: 1600 }) : box;
     };
     const img = (path, tip, size = 14, round = false) => (path
       ? div().id(`im-${n++}`).flex_none().when(Boolean(tip), (e) => e.tooltip(tip)).child(image(path).size(size).when(round, (e) => e.rounded(size / 2)))
@@ -257,7 +266,7 @@ export class Links {
         .when(Boolean(runs[0]) || devRun, (e) => e.child(group().child(dot())
           .child(!runs[0] ? mark("flask-off", "warn", NOT_RUN)
             : devRun && staleRun(runs[0], prs, main?.key) ? mark("flask-off", "warn", `${STALE_RUN}\nпоследний: ${launchLine(runs[0], now)}`)
-              : mark("flask", launchTone(runs[0]), `Sandbox · автотесты ${launchLine(runs[0], now)}`, 13, launchTone(runs[0]) === "warn" ? "breathe" : null))))
+              : mark("flask", launchTone(runs[0]), `Sandbox · автотесты ${launchLine(runs[0], now)}`, 13, launchTone(runs[0]) === "warn" ? "flask" : null))))
         .when(shared.length > 0, (e) => e.child(group().child(dot())
           .child(mark("users", "warn", `Стенд Jenkins нужен не только этой сессии\n${shared.map((x) => `${x.sandbox}: ещё «${x.title || x.sessionId}»`).join("\n")}`))
           .child(link(shared[0]?.openUrl, shared[0]?.sandbox ?? ""))))
@@ -318,7 +327,7 @@ export class Links {
         .child(div().flex_1()));
       rows.push(...more(prs.length));
       for (const r of runs.slice(0, MAX)) rows.push(row()
-        .child(mark("flask", launchTone(r), `Sandbox · автотесты ${launchLine(r, now)}`, 13, launchTone(r) === "warn" ? "breathe" : null))
+        .child(mark("flask", launchTone(r), `Sandbox · автотесты ${launchLine(r, now)}`, 13, launchTone(r) === "warn" ? "flask" : null))
         .child(link(r.url, r.env))
         .when(Boolean(r.results), (e) => e.child(group()
           .child(cap(`✓ ${r.results.passed}`, TONE.ok))
