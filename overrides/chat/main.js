@@ -61,6 +61,18 @@ import { TermBar } from "./termbar.js";
 import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, homeRel, icon, message, monoFont, plural, relTime, spansText, spinner, tildePath, typedText, unwrapHc } from "./util.js";
 
 const COL_MAX = 800;
+// Картинка из буфера в PNG-файл (JXA, NSPasteboard): PNG как есть, иначе TIFF → PNG; «none» — картинки нет.
+const PASTE_JXA = `ObjC.import("AppKit");
+function run(argv) {
+  const pb = $.NSPasteboard.generalPasteboard;
+  let data = pb.dataForType("public.png");
+  if (data.isNil()) {
+    const tiff = pb.dataForType("public.tiff");
+    if (tiff.isNil()) return "none";
+    data = $.NSBitmapImageRep.imageRepWithData(tiff).representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());
+  }
+  return data.writeToFileAtomically(argv[0], true) ? "ok" : "fail";
+}`;
 const APP_READ_AFTER_ECHO = 380; // ms from seeing a label echo to just before the app's next read (beforeAppRead)
 let VIEWS = 0;
 
@@ -989,11 +1001,29 @@ export default class HerdrChat extends View {
     this.fire("send", { text: `/${name}${rest ? " " + rest : ""}`, mode: "auto" }, cx);
   }
 
+  // ygg: вставка картинки. Хост читал буфер AppleScript-ом («the clipboard as «class PNGf»») — 3,8 с на скриншоте
+  // Retina (пользователь, 07.12.2026: «вставка изображений работает медленно»); NSPasteboard напрямую отдаёт тот же PNG
+  // за 0,8 с. Плашка со спиннером — сразу, файл — потом, дальше как с перетащенной картинкой (attach_image).
+  // Не macOS или не вышло — как раньше, через хост.
   pasteImage(cx) {
-    this.fire("clipboard_image", {}, cx, (d, cx) => {
+    const viaHost = () => this.fire("clipboard_image", {}, cx, (d, cx) => {
       if (d?.path) this.composer.addChip(d.path, { size: d.size ?? null });
       else this.flash("The clipboard has no image", cx);
       this.debug.mark();
+    });
+    if (appWindow()?.platform !== "macos") return viaHost();
+    const dst = `${appHome()}/data/chat-media/paste/${Date.now().toString(36)}-${randomBytes(3).toString("hex")}.png`;
+    const chip = this.composer.addChip(dst, { pending: true });
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await exec("sh", ["-c", 'mkdir -p "$(dirname "$1")" && exec osascript -l JavaScript -e "$0" "$1"', PASTE_JXA, dst], { timeout: 15000 }).catch(() => null);
+      const out = r?.stdout?.trim();
+      const i = this.composer.chips.indexOf(chip);
+      if (out === "ok") { this.attachImage(chip, cx); return; }
+      if (i >= 0) this.composer.removeChip(i);
+      if (out === "none") this.flash("The clipboard has no image", cx);
+      else viaHost();
+      cx.notify();
     });
   }
 

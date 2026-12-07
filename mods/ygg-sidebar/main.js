@@ -724,9 +724,7 @@ export default class YggSidebar extends View {
     chatId ??= chatPane?.props?.chat ?? null;
     // Что говорит сам чат — первым: он знает, под каким аккаунтом работает сейчас.
     const claudeProfile = this.chatAccounts?.[chatId] ?? this.claudeRoutes[chatId]?.profile ?? (chatPane?.props?.claudeProfile || profileForSession(appHome(), chatPane?.props?.session));
-    // ygg: упал с ошибкой (кончился лимит) — тоже «ждёт», но открыл и увидел — отметка снимается (waiting())
-    const errorMsg = st === "error" ? (ts.map((x) => x.status?.msg ?? x.report?.msg).find(Boolean) ?? "ошибка") : null;
-    return { kind, status, errorMsg, parked: !status && parked ? parked : null, sleepId: parked ?? claudeId, chatId,
+    return { kind, status, parked: !status && parked ? parked : null, sleepId: parked ?? claudeId, chatId,
       cwd: chatPane?.props?.cwd ?? cwd, subs, chat: Boolean(chatPane), title, claudeProfile };
   }
   // Чат Codex сервера живёт во вкладке на этом Mac: herdr-chat находит свою вкладку только в раскладке
@@ -898,8 +896,7 @@ export default class YggSidebar extends View {
   project(key, title, ss, conf, group, tabTerms, ps, kids, t) {
     const s = ss.find((x) => !x.machine) ?? ss[0];
     const folded = !this.popup && this.folded.has(key);
-    // ждущая тебя сессия на это время переезжает в блок «Ждут тебя» наверху; ответил — возвращается сюда
-    const all = ss.flatMap((u) => u.items).filter((i) => !this.pins.has(`s:${i.tab.id}`) && !this.waitingIds?.has(i.tab.id));
+    const all = ss.flatMap((u) => u.items).filter((i) => !this.pins.has(`s:${i.tab.id}`));
     // Свой порядок, если его задали перетаскиванием; иначе в порядке появления вкладок.
     const items = byOrder(all, this.sorder[key] ?? [], (i) => i.tab.id);
     if (!this.sorder[key]?.length) this.sorder[key] = items.map((i) => i.tab.id);
@@ -1015,40 +1012,6 @@ export default class YggSidebar extends View {
 
   // Свёрнутая панель: кнопка «развернуть», затем значки проектов по группам с точкой статуса.
   // Клик по проекту — его самая важная сессия (ждёт, работает, готово, иначе первая).
-  // Сессии, которые ждут тебя (вопрос, разрешение, диалог агента): семантика Yggdrasil — жёлтая точка (#e5b45b, как у
-  // Claude), при появлении новой — три пульса, потом стоит спокойно (extension/content.css .jcb-attn-input, motion.css jcb-ring).
-  // Сессия с ошибкой (кончился лимит) — не вопрос: открыл её — увидел, и она уходит из блока до следующей ошибки
-  // (пользователь, 07.12.2026: «открываю, а она не считается прочтённой»). Вопрос или разрешение ждут ответа.
-  waiting(sp) {
-    const out = [];
-    this.errSeen ??= new Map();
-    for (const u of sp ?? []) for (const x of u.items ?? []) {
-      if (x.info?.status !== "blocked") { this.errSeen.delete(x.tab.id); continue; }
-      if (x.info.errorMsg) {
-        if (x.tab.active && x.s.active) this.errSeen.set(x.tab.id, x.info.errorMsg);
-        if (this.errSeen.get(x.tab.id) === x.info.errorMsg) continue;
-      } else this.errSeen.delete(x.tab.id);
-      out.push(x);
-    }
-    const ids = out.map((x) => x.tab.id);
-    if (ids.some((id) => !(this.attnSeen ??= new Set()).has(id))) this.attnPing = Date.now();
-    this.attnSeen = new Set(ids);
-    return out;
-  }
-
-  // Клик — следующая ждущая сессия по кругу.
-  openWaiting(list) {
-    if (!list.length) return;
-    this.attnIdx = ((this.attnIdx ?? -1) + 1) % list.length;
-    const x = list[this.attnIdx];
-    this.open(x.s, x.tab, x.info);
-  }
-
-  attnDot(size = 8) {
-    const dot = div().size(size).flex_none().rounded(size / 2).bg(C.blocked);
-    return Date.now() - (this.attnPing ?? 0) < 3600 ? dot.loop("opacity", { from: 0.35, to: 1, period: 1200 }) : dot;
-  }
-
   rail(sections, tabTerms, ps, kids, t) {
     // Встроенный workspace-chrome сворачивает в 76 под светофор macOS; рельсу хватает 52 (ячейка 36 + поля),
     // светофор ygg-tabs обходит отступом слева.
@@ -1075,9 +1038,6 @@ export default class YggSidebar extends View {
         .child(svg(`${ICONS}/sidebar.svg`).size(15).text_color(t.muted)))
       .child(cell("rail-new-project").tooltip("Новый проект").on_click(newProject)
         .child(svg(`${ICONS}/folder-input.svg`).size(16).text_color(t.muted)))
-      .when(this.waitingNow?.length > 0, (el) => el.child(cell("rail-attn").bg(`${C.blocked}1f`)
-        .tooltip(`Ждут твоего действия: ${this.waitingNow.length}. Клик — открыть следующую`).on_click(() => this.openWaiting(this.waitingNow))
-        .child(h_flex().gap(4).items_center().child(this.attnDot(7)).child(div().text_size(11).text_color(t.foreground).child(String(this.waitingNow.length))))))
       .child(thin("ygg-rail", v_flex().id("ygg-rail").w_full().items_center().gap(2).py(6).children(icons), true));
   }
 
@@ -1088,7 +1048,7 @@ export default class YggSidebar extends View {
     const el = this.renderInner();
     const dt = Date.now() - t0;
     if (dt > 50 && !this.popup && !this.menu && !this.smenu) {
-      (this.slowLog ??= []).push(`${new Date().toISOString()} всего ${dt} мс · пересчёт ${this.tReuse ? "готовый" : `${this.tCompute} мс`} · вкладок ${spaces().reduce((n, x) => n + (x.tabs?.length ?? 0), 0)} · ждут ${this.waitingNow?.length ?? 0}`);
+      (this.slowLog ??= []).push(`${new Date().toISOString()} всего ${dt} мс · пересчёт ${this.tReuse ? "готовый" : `${this.tCompute} мс`} · вкладок ${spaces().reduce((n, x) => n + (x.tabs?.length ?? 0), 0)}`);
       if (this.slowLog.length > 300) this.slowLog.splice(0, this.slowLog.length - 300);
       this.slowDirty = true;
     }
@@ -1153,8 +1113,6 @@ export default class YggSidebar extends View {
         return info.cwd;
       } });
       for (const u of sp) for (const i of u.items) i.info = infoOf.get(i.tab.id);
-      if (!this.menu && !this.smenu && !this.popup) this.waitingNow = this.waiting(sp);
-      this.waitingIds = new Set((this.waitingNow ?? []).map((x) => x.tab.id));
       if (!this.menu && !this.smenu && !this.popup) this.sweep(sp);
       // Проекты без открытых пространств — для окна новой сессии (ygg-new), только когда их состав поменялся.
       if (!this.menu && !this.smenu && !this.popup) {
@@ -1176,7 +1134,7 @@ export default class YggSidebar extends View {
       sections = groups.map((g) => ({ g, list: rows.filter((r) => r.group === g)
         .sort((a, b) => Number(this.pins.has(`p:${b.s.name}`)) - Number(this.pins.has(`p:${a.s.name}`))) })).filter((x) => x.list.length);
       const pinned = [];
-      for (const u of sp) for (const i of u.items) if (this.pins.has(`s:${i.tab.id}`) && !this.waitingIds?.has(i.tab.id)) pinned.push(i);
+      for (const u of sp) for (const i of u.items) if (this.pins.has(`s:${i.tab.id}`)) pinned.push(i);
       pinnedSorted = byOrder(pinned, this.sorder.__pins ?? [], (i) => i.tab.id);
     this.memo = { at: Date.now(), ps, all, tabTerms, kids, projects, groups, live, sp, rows, sections, pinnedSorted };
     }
@@ -1241,11 +1199,6 @@ export default class YggSidebar extends View {
       .when(!pinnedSorted.length && !sections.length, (el) => el.child(h_flex().px(8).pt(6).justify_end().flex_none().child(addProject)))
       .child(thin("ygg-list", v_flex().id("ygg-list").w_full().px(8).pb(14)
         .on_mouse_up("left", (_e, cx) => { if (this.drag) { this.drag = null; this.over = null; cx.notify(); } })
-        // Ждут тебя — первым блоком: строки сессий как у закреплённых (справа проект), жёлтая точка у заголовка
-        .when(Boolean(this.waitingNow?.length), (el) => el.child(h_flex().id("hdr-attn").h(26).px(8).pt(10).gap(6).flex_none().items_center()
-            .text_size(11).text_color(C.blocked).tooltip("Сессии ждут твоего ответа или решения. Ответишь — вернутся в свой проект")
-            .child(this.attnDot(7)).child("ЖДУТ ТЕБЯ").child(div().flex_1()).child(div().text_color(t.dim).child(String(this.waitingNow.length))))
-          .children(this.waitingNow.map(({ s, tab, info }) => this.sessionNode(s, tab, info, false, t, true))))
         .when(pinnedSorted.length > 0, (el) => el.child(header("Закреплённое"))
           .children(pinnedSorted.map(({ s, tab, info }) => this.sessionNode(s, tab, info, false, t, true))))
         .children(sections.flatMap(({ g, list }) => [

@@ -5,24 +5,39 @@
 // свой чат они находят по id: команда идёт через shared «ygg.quoteCmd» (main.js takeQuote).
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { appHome, closeOverlay, exec, openOverlay, props, setShared, theme } from "herdr";
+import { appHome, closeOverlay, exec, openOverlay, props, setShared, shared, theme } from "herdr";
 import * as fs from "fs/promises";
 import { alpha, icon, spinner, MOD } from "./util.js";
 
 const RUN = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); exec "${n:-node}" "$0" "$@"';
-export const BAR = { w: 244, h: 40 }, BOX = { w: 440, h: 156 };
+export const BAR = { w: 296, h: 40 }, BOX = { w: 440, h: 156 };
+
+// Черновик ответа на кусок: окошко — всплывающее, клик мимо его закрывает, и набранное (три абзаца) пропадало
+// (пользователь, 07.12.2026). Текст держится в shared по чату и цитате; та же цитата открывается с ним снова.
+const DRAFTS = "ygg.quoteDrafts";
+const draftKey = (p) => `${p.chat}:${String(p.text ?? "").slice(0, 300)}`;
+const draftOf = (p) => shared(DRAFTS)?.[draftKey(p)] ?? "";
+function saveDraft(p, text) {
+  const all = { ...(shared(DRAFTS) ?? {}) };
+  if (text.trim()) all[draftKey(p)] = text; else delete all[draftKey(p)];
+  const keys = Object.keys(all);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 30))) delete all[k]; // не копить
+  setShared(DRAFTS, all);
+}
 
 export class QuoteBar {
   constructor(p, cx) {
     this.p = p;
     cx.spawn(async (cx) => { await cx.sleep(16); cx.notify(); }); // первый кадр сразу, а не на следующем событии ввода
     if (!p.box) return;
-    this.input = InputState.new({ placeholder: "Ответ на этот кусок" });
+    this.input = InputState.new({ placeholder: "Ответ на этот кусок", value: draftOf(p) });
     this.input.on("submit", (_e, cx) => this.submit(cx));
+    this.input.on("change", () => saveDraft(this.p, this.input.value()));
     cx.spawn(async (cx) => { await cx.sleep(30); this.input.focus(); if (p.dictate) this.dictate(cx); });
   }
 
   send(reply) {
+    saveDraft(this.p, "");
     setShared("ygg.quoteCmd", { chat: this.p.chat, text: this.p.text, reply, n: Date.now() });
     closeOverlay(props()?.overlay);
   }
@@ -54,7 +69,7 @@ export class QuoteBar {
     let shown = "";
     const show = async (cx) => {
       const text = await fs.readFile(`${this.base}.txt`, "utf8").catch(() => "");
-      if (text !== shown) { shown = text; this.input.set_value(pre && text && !/\s$/.test(pre) ? `${pre} ${text}` : `${pre}${text}`); cx.notify(); }
+      if (text !== shown) { shown = text; this.input.set_value(pre && text && !/\s$/.test(pre) ? `${pre} ${text}` : `${pre}${text}`); saveDraft(this.p, this.input.value()); cx.notify(); }
       if (!this.live && (await fs.readFile(`${this.base}.live`, "utf8").catch(() => ""))) { this.live = true; cx.notify(); }
     };
     this.dict = "rec"; this.live = false;
@@ -77,7 +92,8 @@ export class QuoteBar {
     const bg = t.popover ?? t.background;
     if (!p.box) {
       return h_flex().size_full().px(4).gap(2).items_center().justify_center().bg(bg).text_size(13).text_color(t.foreground)
-        .child(btn("q-reply", "Ответить на выделенное. Клик — поле для ответа", () => this.open(false)).child(icon("reply", 14)).child("Ответить"))
+        .child(btn("q-reply", draftOf(p) ? "Есть недописанный ответ на этот кусок. Клик — продолжить" : "Ответить на выделенное. Клик — поле для ответа", () => this.open(false))
+          .child(icon("reply", 14)).child(draftOf(p) ? "Продолжить ответ" : "Ответить"))
         .child(btn("q-quote", "Цитировать. Клик — выделенное в поле ввода", () => this.send("")).child(icon("text-quote", 14)).child("Цитировать"))
         .child(div().w(1).h(18).bg(t.border))
         .child(btn("q-mic", "Ответить голосом. Клик — поле для ответа и запись", () => this.open(true)).child(icon("mic", 15)));

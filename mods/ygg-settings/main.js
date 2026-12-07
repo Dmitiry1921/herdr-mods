@@ -267,6 +267,17 @@ export default class Settings extends View {
     if (!what) return;
     this.editing = null;
     const v = this.input.value().trim();
+    // переименование группы: в списке групп, у её проектов и в аккаунте Claude группы
+    if (what.startsWith("group:")) {
+      const old = what.slice(6);
+      if (!v || v === old) { cx.notify(); return; }
+      this.save((c) => {
+        c.groups = c.groups.includes(v) ? c.groups.filter((x) => x !== old) : c.groups.map((x) => (x === old ? v : x));
+        for (const pr of Object.values(c.projects)) if (pr.group === old) pr.group = v;
+        if (c.groupAccounts?.[old]) { c.groupAccounts[v] = c.groupAccounts[old]; delete c.groupAccounts[old]; }
+      }, cx);
+      return;
+    }
     if (what === "+group") {
       const keys = this.newGroupFor;
       this.newGroupFor = null;
@@ -386,7 +397,10 @@ export default class Settings extends View {
     const list = this.projects();
     const sections = [...groups, NO_GROUP].map((g) => ({ g, items: list.filter((p) => (p.conf.group ?? NO_GROUP) === g || (g === NO_GROUP && !groups.includes(p.conf.group ?? NO_GROUP))) }));
     const header = (g, n) => h_flex().id(`h-${g}`).h(28).px(8).pt(8).gap(4).items_center()
-      .child(div().text_size(11).text_color(t.dim).child(g.toUpperCase()))
+      .child(this.editing === `group:${g}` ? div().w(200).child(Input.new(this.input).w_full())
+        : g === NO_GROUP ? div().text_size(11).text_color(t.dim).child(g.toUpperCase())
+          : div().id(`h-name-${g}`).text_size(11).text_color(t.dim).cursor_pointer().hover((st) => st.text_color(t.foreground))
+            .tooltip("Клик — переименовать группу").on_click((_e, cx) => this.edit(`group:${g}`, g, cx)).child(g.toUpperCase()))
       .child(div().flex_1())
       .when(many && g !== NO_GROUP, (el) => {
         const key = this.cfg.groupAccounts?.[g];
