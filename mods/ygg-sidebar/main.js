@@ -110,6 +110,13 @@ const unfold = () => { setShared("sidebar.collapsed", false); run("layout.resize
 
 export default class YggSidebar extends View {
   init(_p, cx) {
+    // перерисовка, отложенная окном в 400 мс (render), и запись замеров медленных отрисовок
+    cx.timer.every(450, (cx) => { if (this.memoDirty) { this.memoDirty = false; this.memo = null; cx.notify(); } });
+    cx.timer.every(10000, () => {
+      if (!this.slowDirty || props()?.popup || props()?.menu || props()?.smenu) return;
+      this.slowDirty = false;
+      writeTextFile(`${appHome()}/data/ygg-sidebar/slow.log`, `${this.slowLog.join("\n")}\n`).catch(() => {});
+    });
     if (props()?.newProject) {
       this.projectDialog = new ProjectDialog(cx);
       return;
@@ -1074,7 +1081,21 @@ export default class YggSidebar extends View {
       .child(thin("ygg-rail", v_flex().id("ygg-rail").w_full().items_center().gap(2).py(6).children(icons), true));
   }
 
+  // Замер: отрисовка дольше 50 мс — строкой в data/ygg-sidebar/slow.log (сколько всего, сколько пересчёт, сколько
+  // вкладок), чтобы искать тормоза по цифрам, а не наугад. Файл пишется не чаще раза в 10 с, хранит 300 строк.
   render() {
+    const t0 = Date.now();
+    const el = this.renderInner();
+    const dt = Date.now() - t0;
+    if (dt > 50 && !this.popup && !this.menu && !this.smenu) {
+      (this.slowLog ??= []).push(`${new Date().toISOString()} всего ${dt} мс · пересчёт ${this.tReuse ? "готовый" : `${this.tCompute} мс`} · вкладок ${spaces().reduce((n, x) => n + (x.tabs?.length ?? 0), 0)} · ждут ${this.waitingNow?.length ?? 0}`);
+      if (this.slowLog.length > 300) this.slowLog.splice(0, this.slowLog.length - 300);
+      this.slowDirty = true;
+    }
+    return el;
+  }
+
+  renderInner() {
     if (this.projectDialog) return this.projectDialog.render();
     // Где какая сессия по прошлой отрисовке: дочерняя из другого проекта встаёт под родителя (как в Claude, где дерево
     // по сессиям, а не по папкам). Отстаёт на кадр: если раскладка поменялась, перерисуемся ещё раз.
@@ -1088,7 +1109,13 @@ export default class YggSidebar extends View {
     // ygg: наведение на строку перерисовывает панель, а пересчёт всех сессий и проектов (копия ygg.ext, session()
     // каждой вкладки) дорогой — панель тормозила под курсором (пользователь, 07.12.2026). Перерисовка только от
     // наведения берёт посчитанное за последние 1,5 с: от наведения меняются лишь кнопки строки.
-    const reuse = this.hoverOnly && this.memo && !this.menu && !this.smenu && !this.popup && Date.now() - this.memo.at < 1500;
+    // и любая перерисовка чаще раза в 400 мс (статусы при 9 работающих агентах меняются непрерывно, а Herdr прерывал
+    // слишком долгую отрисовку: «This view could not be re-rendered», 07.12.2026) — тоже по посчитанному
+    const t0 = Date.now();
+    const fresh = this.memo && !this.menu && !this.smenu && !this.popup;
+    const reuse = fresh && ((this.hoverOnly && t0 - this.memo.at < 1500) || t0 - this.memo.at < 400);
+    // досчитать, когда пройдёт окно (таймер в init): иначе последнее изменение статуса так и не дорисуется
+    if (reuse && !this.hoverOnly) this.memoDirty = true;
     this.hoverOnly = false;
     let ps, all, tabTerms, kids, projects, groups, live, sp, rows, sections, pinnedSorted;
     if (reuse) ({ ps, all, tabTerms, kids, projects, groups, live, sp, rows, sections, pinnedSorted } = this.memo);
@@ -1153,6 +1180,7 @@ export default class YggSidebar extends View {
       pinnedSorted = byOrder(pinned, this.sorder.__pins ?? [], (i) => i.tab.id);
     this.memo = { at: Date.now(), ps, all, tabTerms, kids, projects, groups, live, sp, rows, sections, pinnedSorted };
     }
+    this.tCompute = Date.now() - t0; this.tStart = t0; this.tReuse = reuse;
     if (this.menu) return this.menuView(rows, t);
     if (this.smenu) return this.sessionMenu(rows, tabTerms, ps, kids, t);
     if (this.popup) {
