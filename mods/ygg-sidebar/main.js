@@ -717,7 +717,9 @@ export default class YggSidebar extends View {
     chatId ??= chatPane?.props?.chat ?? null;
     // Что говорит сам чат — первым: он знает, под каким аккаунтом работает сейчас.
     const claudeProfile = this.chatAccounts?.[chatId] ?? this.claudeRoutes[chatId]?.profile ?? (chatPane?.props?.claudeProfile || profileForSession(appHome(), chatPane?.props?.session));
-    return { kind, status, parked: !status && parked ? parked : null, sleepId: parked ?? claudeId, chatId,
+    // ygg: упал с ошибкой (кончился лимит) — тоже «ждёт», но открыл и увидел — отметка снимается (waiting())
+    const errorMsg = st === "error" ? (ts.map((x) => x.status?.msg ?? x.report?.msg).find(Boolean) ?? "ошибка") : null;
+    return { kind, status, errorMsg, parked: !status && parked ? parked : null, sleepId: parked ?? claudeId, chatId,
       cwd: chatPane?.props?.cwd ?? cwd, subs, chat: Boolean(chatPane), title, claudeProfile };
   }
   // Чат Codex сервера живёт во вкладке на этом Mac: herdr-chat находит свою вкладку только в раскладке
@@ -1008,9 +1010,19 @@ export default class YggSidebar extends View {
   // Клик по проекту — его самая важная сессия (ждёт, работает, готово, иначе первая).
   // Сессии, которые ждут тебя (вопрос, разрешение, диалог агента): семантика Yggdrasil — жёлтая точка (#e5b45b, как у
   // Claude), при появлении новой — три пульса, потом стоит спокойно (extension/content.css .jcb-attn-input, motion.css jcb-ring).
+  // Сессия с ошибкой (кончился лимит) — не вопрос: открыл её — увидел, и она уходит из блока до следующей ошибки
+  // (пользователь, 07.12.2026: «открываю, а она не считается прочтённой»). Вопрос или разрешение ждут ответа.
   waiting(sp) {
     const out = [];
-    for (const u of sp ?? []) for (const x of u.items ?? []) if (x.info?.status === "blocked") out.push(x);
+    this.errSeen ??= new Map();
+    for (const u of sp ?? []) for (const x of u.items ?? []) {
+      if (x.info?.status !== "blocked") { this.errSeen.delete(x.tab.id); continue; }
+      if (x.info.errorMsg) {
+        if (x.tab.active && x.s.active) this.errSeen.set(x.tab.id, x.info.errorMsg);
+        if (this.errSeen.get(x.tab.id) === x.info.errorMsg) continue;
+      } else this.errSeen.delete(x.tab.id);
+      out.push(x);
+    }
     const ids = out.map((x) => x.tab.id);
     if (ids.some((id) => !(this.attnSeen ??= new Set()).has(id))) this.attnPing = Date.now();
     this.attnSeen = new Set(ids);
