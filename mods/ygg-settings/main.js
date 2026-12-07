@@ -3,10 +3,10 @@
 // Группы: добавить, убрать. Пишет в тот же projects.json, панель подхватывает его сама за пару секунд.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { spaces, theme, home, appHome, readTextFile, writeTextFile, props, closeOverlay, run, updates, hc, terminals, setShared } from "herdr";
+import { spaces, theme, home, appHome, readTextFile, writeTextFile, props, closeOverlay, run, updates, hc, terminals, setShared, exec, checking } from "herdr";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
-import { PRIMARY, PROFILES_KEY, claudeEnvArgs, parseProfiles, profilePath, profilesFile } from "./claude-profiles.mjs";
+import { PRIMARY, PROFILES_KEY, claudeEnvArgs, claudeSubscriptionActive, parseProfiles, profilesFile } from "./claude-profiles.mjs";
 
 // Прокрутка с тонким полупрозрачным ползунком (2 px). Ширину встроенной полосы gpui задать не даёт, а смещение не отдаёт,
 // поэтому прокрутка своя, как в ленте чата: колесо и трекпад двигают содержимое, ползунок рисуется по тем же числам.
@@ -49,6 +49,8 @@ const NO_GROUP = "Без группы";
 const CHAT = () => `${appHome()}/data/herdr-chat/settings.json`;
 const MODELS = (a) => `${appHome()}/data/herdr-chat/models-${a}.json`; // пишет каждый чат (overrides/chat/defaults.js)
 const AGENTS = { claude: "Claude", codex: "Codex", deepseek: "DeepSeek", pi: "Pi" };
+const CLAUDE_PATH = 'export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH";';
+const claudeCommand = async (app) => JSON.parse((await readTextFile(`${app}/mods/chat/config.json`).catch(() => null)) ?? "{}")?.claude || "claude";
 
 export default class Settings extends View {
   init(_p, cx) {
@@ -61,6 +63,7 @@ export default class Settings extends View {
     this.input.on("submit", (_e, cx) => this.commit(cx));
     this.input.on("blur", (_e, cx) => this.commit(cx));
     this.claudeProfiles = [PRIMARY];
+    this.claudeAuth = new Map();
     this.claudeName = InputState.new({ placeholder: "Название аккаунта, например «Личный»" });
     this.claudeName.on("submit", (_e, cx) => this.addClaude(cx));
     this.claudeName.on("change", (_e, cx) => cx.notify());
@@ -68,6 +71,7 @@ export default class Settings extends View {
     this.claudeRename.on("submit", (_e, cx) => this.renameClaude(cx));
     cx.spawn(async (cx) => {
       try { this.claudeProfiles = parseProfiles(await readTextFile(profilesFile(appHome()))); } catch {}
+      if (!checking()) this.checkClaudeAuth(cx);
       try { this.cfg = { groups: [], projects: {}, ...JSON.parse((await readTextFile(CONFIG())) ?? "{}") }; } catch {}
       try { this.known = JSON.parse((await readTextFile(KNOWN())) ?? "{}") ?? {}; } catch {}
       try { this.chat = JSON.parse((await readTextFile(CHAT())) ?? "{}") ?? {}; } catch {}
@@ -79,6 +83,25 @@ export default class Settings extends View {
       for (const a of Object.keys(AGENTS)) { try { this.models[a] = JSON.parse((await readTextFile(MODELS(a))) ?? "[]") ?? []; } catch {} }
       if (this.newGroupFor) this.edit("+group", "", cx);
       cx.notify();
+    });
+  }
+
+  checkClaudeAuth(cx) {
+    cx.spawn(async (cx) => {
+      const app = appHome();
+      const command = await claudeCommand(app).catch(() => "claude");
+      await Promise.all(this.claudeProfiles.map(async ({ id }) => {
+        let signedIn = null;
+        try {
+          const env = id ? claudeEnvArgs(app, id) : [];
+          const r = await exec("/usr/bin/env", [...env, "sh", "-c", `${CLAUDE_PATH} exec "$@"`, "claude-auth",
+            command, "auth", "status"], { cwd: home(), timeout: 6000 });
+          const auth = JSON.parse(r.stdout);
+          if (typeof auth?.loggedIn === "boolean") signedIn = id ? claudeSubscriptionActive(auth) : auth.loggedIn;
+        } catch {}
+        this.claudeAuth.set(id, signedIn);
+        cx.notify();
+      }));
     });
   }
 
@@ -143,6 +166,7 @@ export default class Settings extends View {
     const name = this.claudeName.value().trim().slice(0, 40);
     if (this.claudeBusy || (!existing && !name)) return;
     this.claudeBusy = true;
+    this.claudeOpening = existing?.id ?? "+";
     this.claudeError = null;
     cx.notify();
     cx.spawn(async (cx) => {
@@ -152,14 +176,14 @@ export default class Settings extends View {
         if (!profile) {
           profile = await this.saveClaudeName(randomBytes(8).toString("hex"), name, true);
           this.claudeName.set_value("");
+          this.claudeAuth.set(profile.id, false);
+          cx.notify();
         }
-        await fs.mkdir(profilePath(app, profile.id), { recursive: true, mode: 0o700 });
-        const cfg = JSON.parse((await readTextFile(`${app}/mods/chat/config.json`).catch(() => null)) ?? "{}");
         const cache = `${app}/data/ygg-panel/claude-status-${profile.id}.json`;
         const result = await hc(["run", "--bg", "--json", "--no-parent", "--cwd", home(), "--name", `claude-login-${profile.id}`, "--",
           "/usr/bin/env", ...claudeEnvArgs(app, profile.id), "sh", "-c",
-          'export PATH="$HOME/.local/bin:$PATH"; "$@" && rm -f "$0" "$0.miss" "$0.lock"',
-          cache, cfg.claude || "claude", "auth", "login", "--claudeai"]);
+          `${CLAUDE_PATH} (umask 077; mkdir -p "$CLAUDE_CONFIG_DIR") && "$@" && rm -f "$0" "$0.miss" "$0.lock"`,
+          cache, await claudeCommand(app), "auth", "login", "--claudeai"]);
         if (result.code !== 0) throw new Error(result.stderr.trim() || "Не удалось открыть терминал Claude Code");
         const { address } = JSON.parse(result.stdout);
         // hc уже вернул адрес, но окно узнаёт о новом терминале после следующего снимка от core.
@@ -175,6 +199,7 @@ export default class Settings extends View {
       } catch (e) {
         this.claudeError = e.message;
       } finally {
+        this.claudeOpening = null;
         this.claudeBusy = false;
         cx.notify();
       }
@@ -279,6 +304,23 @@ export default class Settings extends View {
     const chip = (id, text, tip, act, on = false) => h_flex().id(id).flex_none().h(24).px(10).items_center().rounded(12).border(1).cursor_pointer()
       .border_color(on ? t.foreground : t.border).text_size(12).text_color(on ? t.foreground : t.muted)
       .hover((s) => s.bg(t.hover)).when(Boolean(tip), (el) => el.tooltip(tip)).on_click((_e, cx) => act(cx)).child(text);
+    const accountInput = (state) => Input.new(state).w_full().h(30).px(8).rounded(6).border_1().border_color(t.input ?? t.border).bg(t.background);
+    const accountRow = (p) => {
+      const auth = this.claudeAuth.get(p.id);
+      const status = auth === true ? "Вход выполнен" : auth === false ? "Требуется вход" : auth === null ? "Статус недоступен" : "Проверяю вход…";
+      const editing = this.claudeEditing === p.id;
+      return h_flex().id(`claude-profile-${p.id}`).h(38).px(8).gap(8).items_center()
+        .child(image(`${ICONS}/claude.svg`).size(14).flex_none())
+        .child(div().flex_1().min_w(0).child(editing ? accountInput(this.claudeRename) : div().truncate().tooltip(p.name).child(p.name)))
+        .child(h_flex().w(120).flex_none().justify_end().items_center()
+          .child(p.id && auth === false
+            ? chip(`login-${p.id}`, this.claudeOpening === p.id ? "Открываю…" : "Войти", "Открыть вход в Claude Code", (cx) => this.addClaude(cx, p))
+            : div().text_size(12).text_color(t.muted).child(status)))
+        .children(editing ? [
+          btn(`claude-save-${p.id}`, icon("check"), "Сохранить название", (cx) => this.renameClaude(cx)),
+          btn(`claude-cancel-${p.id}`, icon("x"), "Отменить переименование", (cx) => this.editClaude(null, cx)),
+        ] : [btn(`claude-rename-${p.id}`, icon("pencil"), "Переименовать аккаунт", (cx) => this.editClaude(p, cx))]);
+    };
     const groups = this.cfg.groups ?? [];
     const stepper = (id, value, fallback, tip, set) => h_flex().flex_none().items_center().gap(2)
       .child(btn(`${id}-minus`, div().text_color(t.muted).child("−"), null, (cx) => set(Math.max(1, value - 1), cx)))
@@ -390,17 +432,10 @@ export default class Settings extends View {
       .child(thin("projects", v_flex().id("projects").w_full().px(8).pb(8)
         .child(v_flex().px(8).pt(12).pb(8).gap(6)
           .child(div().text_size(11).text_color(t.dim).child("АККАУНТЫ CLAUDE CODE"))
-          .children(this.claudeProfiles.map((p) => h_flex().gap(8).items_center()
-            .child(image(`${ICONS}/claude.svg`).size(14))
-            .child(div().flex_1().min_w(0).child(this.claudeEditing === p.id ? Input.new(this.claudeRename).w_full() : div().truncate().child(p.name)))
-            .children(this.claudeEditing === p.id ? [
-              chip(`save-${p.id}`, "Сохранить", "Сохранить название аккаунта", (cx) => this.renameClaude(cx)),
-              chip(`cancel-${p.id}`, "Отмена", "Отменить переименование", (cx) => this.editClaude(null, cx)),
-            ] : [chip(`rename-${p.id}`, "Переименовать", "Изменить название аккаунта в Herdr", (cx) => this.editClaude(p, cx))])
-            .when(Boolean(p.id), (el) => el.child(chip(`login-${p.id}`, "Войти", "Открыть вход в Claude Code", (cx) => this.addClaude(cx, p))))))
-          .child(h_flex().gap(8).items_center()
-            .child(div().flex_1().child(Input.new(this.claudeName).w_full()))
-            .child(chip("add-claude", this.claudeBusy ? "Открываю…" : "Добавить и войти", "Открыть штатный вход Claude Code", (cx) => this.addClaude(cx))))
+          .child(v_flex().border_1().border_color(t.border).rounded(8).children(this.claudeProfiles.map(accountRow)))
+          .child(h_flex().gap(8).items_center().mt(2)
+            .child(div().flex_1().min_w(0).child(accountInput(this.claudeName)))
+            .child(chip("add-claude", this.claudeOpening === "+" ? "Открываю…" : "Добавить и войти", "Открыть штатный вход Claude Code", (cx) => this.addClaude(cx))))
           .when(Boolean(this.claudeError), (el) => el.child(div().text_color(t.ansi1 ?? t.muted).child(this.claudeError))))
         .children(models)
         .children(sections.filter((x) => x.items.length || x.g !== NO_GROUP).flatMap(({ g, items }) => [header(g, items.length), ...items.map(row)])), true))
