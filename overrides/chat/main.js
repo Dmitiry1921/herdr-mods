@@ -2628,11 +2628,13 @@ export default class HerdrChat extends View {
     const links = this.links instanceof Links ? this.links : (this.links = new Links());
     links.tick(s.sessionFile, cx);
     const band = links.view(t);
+    // ygg: плашка задачи — последней, прямо над полем ввода: вопрос агента, очередь сообщений и план — выше неё
+    // (пользователь, 08.12.2026: «блок над чатом не должен быть выше очереди»)
     const bottom = v_flex().id("chat-bottom").w_full().gap(8)
-      .children(band ? [band] : [])
       .on_size_change((sz, cx) => { if (sz.height !== this.bottomH) { this.bottomH = sz.height; this.debug.mark(); } })
       .when(Boolean(s.dialog), (e) => e.child(this.dialog.view(s.dialog, s.dialogsPending, t, (k, v, cx) => this.answer(k, v, cx), c)))
       .children([widgetTray(this, above, t), queueChips(this, s, t), planStrip(this, s, t)].filter(Boolean))
+      .children(band ? [band] : [])
       .child(composer)
       .children([widgetTray(this, below, t)].filter(Boolean))
       // The hint line, and the branch at its right end.
