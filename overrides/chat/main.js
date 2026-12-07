@@ -182,7 +182,18 @@ export default class HerdrChat extends View {
     this.commands(cx);
     // Data, not animation: where the host pane is, a TUI that finished, a
     // dialog's countdown. Cheap when nothing changed (no notify).
-    cx.timer.every(400, (cx) => this.tick(cx));
+    cx.timer.every(400, (cx) => this.perf("tick", () => this.tick(cx)));
+    // ygg: замер — сколько мс за 10 с уходит на тик, разбор записей хоста и отрисовку; больше 300 мс — строкой в
+    // data/chat-perf/<чат>.log (пользователь, 07.12.2026: Herdr тормозит, главный поток занят JS модов)
+    cx.timer.every(10000, () => {
+      const p = this.perfAcc ?? {}; this.perfAcc = {};
+      const sum = Object.values(p).reduce((a, b) => a + b, 0);
+      if (sum < 300) return;
+      const line = `${new Date().toISOString()} ${sum} мс/10 с · ${Object.entries(p).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(" · ")} · ${this.store.state.phase ?? ""} ${this.store.items.length} эл.`;
+      (this.perfLog ??= []).push(line); if (this.perfLog.length > 100) this.perfLog.shift();
+      const body = `${this.perfLog.join("\n")}\n`;
+      exec("mkdir", ["-p", `${appHome()}/data/chat-perf`]).then(() => writeTextFile(`${appHome()}/data/chat-perf/${this.chat}.log`, body)).catch(() => {});
+    });
     this.composer.focus();
     cx.timer.after(400, () => this.composer.focus());
     // The right-click menu's Open as a chat tab (chat-menu): straight on to the tab.
@@ -782,7 +793,14 @@ export default class HerdrChat extends View {
     this.req("set_theme", { colors, dark }, cx).then(() => { this.themeOk = true; }, () => { this.themeOk = false; });
   }
 
-  onRecord(rec, cx) {
+  perf(name, fn) {
+    const t = Date.now();
+    try { return fn(); } finally { const acc = (this.perfAcc ??= {}); acc[name] = (acc[name] ?? 0) + (Date.now() - t); }
+  }
+
+  onRecord(rec, cx) { return this.perf(`rec:${rec.t}`, () => this.onRecordInner(rec, cx)); }
+
+  onRecordInner(rec, cx) {
     if (rec.t === "welcome") {
       if (this.conn.accountRoute) this.publishClaudeRoute(this.conn.accountRoute);
       cx.spawn(async (cx) => {
@@ -2510,7 +2528,9 @@ export default class HerdrChat extends View {
     fs.writeFile(this.draftFile(), json).catch(() => {});
   }
 
-  render(cx) {
+  render(cx) { return this.perf("render", () => this.renderInner(cx)); }
+
+  renderInner(cx) {
     this.saveDraft();
     if (this.viewer) return this.viewer.render(cx);
     if (this.termbar) return this.termbar.render(cx);
