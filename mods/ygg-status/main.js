@@ -1,8 +1,8 @@
 // Нижняя строка Herdr: лимиты Claude и Codex всегда на виду, подробности в правой панели («Лимиты»).
 // Вместо встроенного workspace-status: «This computer · N agents» убраны, подсказка палитры осталась.
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex } from "gpui-base";
-import { theme, run, window, keys, appHome, exec, openOverlay, updates, checking, spaces, panes, layout } from "herdr";
+import { h_flex, v_flex } from "gpui-base";
+import { theme, run, window, keys, appHome, exec, openOverlay, updates, checking, spaces, panes, layout, props, notify } from "herdr";
 
 const YELLOW = "#f5cd47";
 const alpha = (c, a) => (typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c + Math.round(a * 255).toString(16).padStart(2, "0") : c);
@@ -17,8 +17,25 @@ const left = (sec) => {
 };
 const when = (sec) => { const d = new Date(sec * 1000); return `${d - Date.now() < 864e5 ? "сегодня" : `в ${WD[d.getDay()]}`} в ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 
+// Повторяющиеся задачи агентов (routines.mjs): когда следующий запуск — «через 1 ч 18 мин», дальше суток — дата.
+const until = (ms) => {
+  const m = Math.max(0, Math.round((ms - Date.now()) / 60000));
+  if (m < 1) return "сейчас";
+  if (m < 60) return `через ${m} мин`;
+  if (m < 1440) return `через ${Math.floor(m / 60)} ч${m % 60 ? ` ${m % 60} мин` : ""}`;
+  const d = new Date(ms);
+  return `${["вс", "пн", "вт", "ср", "чт", "пт", "сб"][d.getDay()]} ${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")} в ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+const stamp = (ms) => { const d = new Date(ms); return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+const SRC = { claude: "Claude", codex: "Codex" };
+const RESULT_TONE = { completed: "#1a9463", needs_action: "#a87a06", blocked: "#a87a06", failed: "#dc4136", error: "#dc4136" };
+const PRE = 10 * 60000; // напоминание за 10 минут
+
 export default class YggStatus extends View {
   init(_p, cx) {
+    this.routines = [];
+    // Копия во всплывающем списке задач: только сам список, без лимитов, обновлений и уведомлений (их шлёт строка).
+    if (props()?.routines) { this.loadRoutines(cx); cx.timer.every(30000, (cx) => this.loadRoutines(cx)); return; }
     this.limits = null;
     this.upd = null; // {behind, log} — новые версии модов на GitHub
     this.updating = false;
@@ -27,6 +44,95 @@ export default class YggStatus extends View {
     cx.timer.every(30000, (cx) => this.fetch(cx));
     this.check(cx);
     cx.timer.every(120000, (cx) => this.check(cx));
+    this.loadRoutines(cx);
+    cx.timer.every(30000, (cx) => this.loadRoutines(cx));
+  }
+
+  // Повторяющиеся задачи Claude и Codex: раз в 30 с; строка же напоминает о них и сообщает итог прогона.
+  loadRoutines(cx) {
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-status/routines.mjs`], { timeout: 15000 });
+        const list = JSON.parse(r.stdout || "null");
+        if (!Array.isArray(list)) return;
+        const changed = JSON.stringify(list) !== JSON.stringify(this.routines);
+        this.routines = list;
+        if (!props()?.routines) this.remind(list);
+        if (changed) cx.notify();
+      } catch {}
+    });
+  }
+
+  // Уведомления: за 10 минут до запуска, когда прогон пошёл и когда закончился (с итогом). Что уже сказано — в
+  // localStorage, чтобы перезагрузка мода не повторяла; при первом запуске старые итоги не объявляются.
+  remind(list) {
+    let seen = {};
+    try { seen = JSON.parse(localStorage.getItem("routines.seen") ?? "{}") ?? {}; } catch {}
+    const first = !seen.__init;
+    const now = Date.now();
+    for (const x of list) {
+      const who = `${x.name} (${SRC[x.src] ?? x.src})`;
+      if (x.enabled && x.next && x.next - now <= PRE && x.next > now && seen[`${x.src}:${x.id}:pre`] !== x.next) {
+        seen[`${x.src}:${x.id}:pre`] = x.next;
+        if (!first) notify({ title: `Через ${Math.max(1, Math.round((x.next - now) / 60000))} мин: ${x.name}`, body: `${SRC[x.src] ?? x.src} · ${x.schedule}`, level: "info" });
+      }
+      const res = x.result;
+      if (!res?.at) continue;
+      const key = `${x.src}:${x.id}:run`;
+      const was = seen[key] ?? null;
+      const state = `${res.at}:${res.running ? "run" : res.status ?? "done"}`;
+      if (was === state) continue;
+      seen[key] = state;
+      if (first) continue;
+      if (res.running) notify({ title: `Запустилась: ${x.name}`, body: `${SRC[x.src] ?? x.src} · ${x.schedule}`, level: "info" });
+      else notify({ title: `${res.status === "completed" ? "Готово" : "Закончилась"}: ${x.name}`, body: [res.detail, res.needs ? `Нужно от тебя: ${res.needs}` : null].filter(Boolean).join("\n") || who,
+        level: res.status === "completed" ? "success" : res.status === "failed" || res.status === "error" ? "error" : res.needs ? "warning" : "info" });
+    }
+    seen.__init = true;
+    try { localStorage.setItem("routines.seen", JSON.stringify(seen)); } catch {}
+  }
+
+  // Ближайшая задача в строке: значок будильника, имя и сколько до запуска; идёт — «идёт». Клик — весь список.
+  routineChip(t) {
+    const list = this.routines ?? [];
+    if (!list.length) return null;
+    const running = list.find((x) => x.result?.running);
+    const nextUp = list.filter((x) => x.enabled && x.next).sort((a, b) => a.next - b.next)[0];
+    const soon = nextUp && nextUp.next - Date.now() <= PRE;
+    const label = running ? `${running.name} · идёт` : nextUp ? `${nextUp.name} · ${until(nextUp.next)}` : `Задачи: ${list.length}`;
+    const tip = `Повторяющиеся задачи Claude и Codex: включено ${list.filter((x) => x.enabled).length} из ${list.length}`
+      + (nextUp ? `\nСледующая: ${nextUp.name} (${SRC[nextUp.src]}) — ${until(nextUp.next)}, ${nextUp.schedule}` : "")
+      + "\nЗа 10 минут до запуска и по итогу прогона придёт уведомление. Клик — все задачи";
+    return h_flex().id("routines").h(20).px(6).gap(5).items_center().rounded(6).cursor_pointer().max_w(260)
+      .hover((s) => s.bg(t.hover)).tooltip(tip)
+      .on_click(() => openOverlay({ mod: "ygg-status", kind: "popup", width: 470, height: Math.min(440, 52 + list.length * 46), at: "pointer", props: { routines: true } }))
+      .child(svg("mods/ygg-status/icons/alarm-clock.svg").size(13).text_color(running || soon ? YELLOW : t.muted)
+        .when(Boolean(running), (e) => e.loop("opacity", { from: 0.35, to: 1, period: 1400 })))
+      .child(div().min_w(0).truncate().text_color(running || soon ? t.foreground : t.muted).child(label));
+  }
+
+  // Весь список: включённые по времени запуска, выключенные — тусклые ниже. Под именем — последний прогон и итог.
+  routinesView(t) {
+    const list = this.routines ?? [];
+    const row = (x, i) => v_flex().id(`rt-${i}`).w_full().px(8).py(5).gap(2).rounded(7).hover((s) => s.bg(t.hover))
+      .opacity(x.enabled ? 1 : 0.5)
+      .tooltip([`${x.name}`, `${SRC[x.src] ?? x.src} · ${x.schedule}${x.enabled ? "" : " · выключена"}`, x.cwd ? `папка: ${x.cwd}` : null,
+        x.result?.detail ? `последний итог: ${x.result.detail}` : null, x.result?.needs ? `нужно от тебя: ${x.result.needs}` : null].filter(Boolean).join("\n"))
+      .child(h_flex().w_full().gap(7).items_center()
+        .child(image(`mods/ygg-sidebar/icons/${x.src}.svg`).size(14).flex_none())
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(x.name))
+        .child(div().flex_none().text_color(x.result?.running ? YELLOW : x.enabled ? t.foreground : t.dim)
+          .child(x.result?.running ? "идёт" : x.enabled && x.next ? until(x.next) : "выкл")))
+      .child(h_flex().w_full().gap(6).items_center().pl(21).text_size(11).text_color(t.dim)
+        .child(div().flex_none().child(x.schedule))
+        .when(Boolean(x.last), (e) => e.child(div().flex_none().child(`· был ${stamp(x.last)}`)))
+        .when(Boolean(x.result?.detail), (e) => e.child(div().flex_1().min_w(0).truncate()
+          .text_color(RESULT_TONE[x.result.status] ?? t.dim).child(`· ${x.result.detail}`))));
+    return v_flex().size_full().bg(t.popover ?? t.chrome).p(6).gap(2).text_size(12.5).text_color(t.foreground)
+      .child(h_flex().px(8).h(26).gap(6).items_center().text_color(t.muted)
+        .child(svg("mods/ygg-status/icons/alarm-clock.svg").size(13)).child("Повторяющиеся задачи").child(div().flex_1())
+        .child(div().text_size(11).text_color(t.dim).child("Claude · Codex")))
+      .child(v_flex().id("routines-list").w_full().flex_1().min_h(0).overflow_y_scroll().children(list.map(row)));
   }
 
   // Новые версии модов на GitHub: ставятся только кнопкой, пока ты не нажал, ничего не перезагружается.
@@ -123,6 +229,7 @@ export default class YggStatus extends View {
   }
 
   render() {
+    if (props()?.routines) return this.routinesView(theme());
     this.syncTopBar();
     const t = theme(), L = this.limits ?? {};
     const profiles = L.claudeProfiles ?? [];
@@ -146,9 +253,11 @@ export default class YggStatus extends View {
       .bg(alpha(t.accent, 0.18)).text_color(t.accent).hover((s) => s.bg(alpha(t.accent, 0.28)))
       .tooltip(this.updating ? "Ставлю обновление" : tipUpd).on_click((_e, cx) => this.update(cx))
       .child(svg("mods/ygg-status/icons/download.svg").size(12)).child(this.updating ? "Обновляю…" : "Обновить") : null;
+    const routines = this.routineChip(t);
     return h_flex().size_full().pl(8).pr(14).gap(14).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
       .child(gear)
       .when(Boolean(upd), (el) => el.child(upd))
+      .when(Boolean(routines), (el) => el.child(routines))
       .child(div().flex_1())
       .children(groups.flatMap((g, i) => (i ? [sep(), g] : [g])))
       .when(groups.length > 0, (el) => el.child(sep()))
