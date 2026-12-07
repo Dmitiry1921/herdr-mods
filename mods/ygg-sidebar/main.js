@@ -826,12 +826,24 @@ export default class YggSidebar extends View {
 
   // Вкладка с именем-номером («1») или id вместо названия: название сессии, если оно известно. Herdr называет вкладку
   // номером, когда её создали без имени; переименовываем один раз, чтобы и заголовок чата был нормальным.
+  // Заголовок, который агент в терминале сам себе поставил («Вын. возврат MU, аннулированные сегменты»), как в верхней
+  // полосе (ygg-tabs label): сессии, поднятые Yggdrasil терминалом, иначе звались номером вкладки «6» (пользователь,
+  // 07.12.2026). Без значка статуса; путь, адрес терминала и имя программы — не название.
+  liveTitle(tab) {
+    const term = (this.memo?.tabTerms?.get(tab.id) ?? []).find((x) => x.state === "live" && x.labels?.["herdr-chat.role"] !== "host");
+    const raw = String(term?.title ?? "");
+    const live = raw.replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
+    const path = /^[~/]|^[A-Za-z]:\\/.test(raw.replace(/^[^\p{L}\p{N}~/]+/u, ""));
+    if (!live || path || live.includes("@") || live === term?.address || /^(claude|claude-code|codex|zsh|bash|sh|node)$/i.test(live)) return null;
+    return live.slice(0, 80);
+  }
+
   tabName(tab, info) {
     if (tab.name && !/^\d+$/.test(tab.name) && !UUID.test(tab.name)) return tab.name;
     this.born({ ext: {} }, null); // сводка id → сессия на эту отрисовку
     const id = info.sleepId;
     const title = info.title ?? (id && this.titleOf?.get(id)) ?? null;
-    if (!title) return tab.name;
+    if (!title) return this.liveTitle(tab) ?? tab.name;
     if (!this.popup && !this.menu && !this.smenu && !(this.renamed ??= new Set()).has(tab.id)) { this.renamed.add(tab.id); run("tab.rename", { id: tab.id, name: title.slice(0, 60) }); }
     return title;
   }
@@ -850,7 +862,7 @@ export default class YggSidebar extends View {
       .on_mouse_down("right", (e) => openOverlay({ mod: "ygg-sidebar", kind: "popup", width: 280,
         height: !remote && info.kind === "claude" && this.claudeProfiles.length > 1 ? 295 : 263,
         at: { x: e.position?.x ?? 40, y: e.position?.y ?? 80 }, props: { smenu: { tab: tab.id, space: s.id } } }))
-      .on_hover((h, cx) => { this.hovered = h ? pkey : this.hovered === pkey ? null : this.hovered; cx.notify(); }), "s", tab.id, flat ? "__pins" : s.name, () => this.open(s, tab, info))
+      .on_hover((h, cx) => { this.hovered = h ? pkey : this.hovered === pkey ? null : this.hovered; this.hoverOnly = true; cx.notify(); }), "s", tab.id, flat ? "__pins" : s.name, () => this.open(s, tab, info))
       .child(this.withGlobe(div().flex_none().when(sleeping, (el) => el.opacity(0.55)).child(this.agentIcon(info.kind, t)), remote ? s.machine : null, t))
       .child(div().flex_1().min_w(0).truncate().text_color(sleeping ? t.dim : t.foreground).child(label(this.tabName(tab, info), info.kind)))
       .when(Boolean(profile) && !flat, (el) => el.child(div().max_w(64).truncate().text_size(10).text_color(t.dim).child(profile.name)))
@@ -885,7 +897,7 @@ export default class YggSidebar extends View {
     const pkey = `p:${key}`;
     const head = this.draggable(h_flex().id(`prj-${key}`).relative().h(ROW + 2).px(6).gap(8).items_center().rounded(6).cursor_pointer()
       .hover((st) => st.bg(t.hover))
-      .on_hover((h, cx) => { this.hovered = h ? pkey : this.hovered === pkey ? null : this.hovered; cx.notify(); }), "p", key, group, (_e, cx) => this.fold(key, cx))
+      .on_hover((h, cx) => { this.hovered = h ? pkey : this.hovered === pkey ? null : this.hovered; this.hoverOnly = true; cx.notify(); }), "p", key, group, (_e, cx) => this.fold(key, cx))
       .on_mouse_down("right", (e) => openOverlay({ mod: "ygg-sidebar", kind: "popup", width: 280, height: this.menuHeight({ ss }),
         at: { x: e.position?.x ?? 40, y: e.position?.y ?? 80 }, props: { menu: key, at: { x: e.position?.x ?? 40, y: e.position?.y ?? 80 } } }))
       .child(this.withGlobe(svg(`${ICONS}/${conf.icon ?? "folder"}.svg`).size(15).flex_none().text_color(color), [...new Set(ss.map((x) => x.machine).filter(Boolean))][0], t, "Проект живёт и там"))
@@ -1058,64 +1070,74 @@ export default class YggSidebar extends View {
     // Закрепление из меню сессии (меню — отдельная копия мода): команда через shared.
     const cmd = shared("ygg.pinCmd");
     if (cmd && cmd.n !== this.lastPinCmd && !this.smenu && !this.popup && !this.menu) { this.lastPinCmd = cmd.n; if (cmd.n > (this.bornAt ??= Date.now())) { this.pins.has(cmd.key) ? this.pins.delete(cmd.key) : this.pins.add(cmd.key); save("ygg.pins", [...this.pins]); } }
-    const ps = panes();
-    const all = terminals();
-    // Терминалы вкладки — по метке herdr.tab: панели есть не у всех вкладок (не открытых с запуска).
-    const tabTerms = new Map();
-    const kids = new Map(); // субагенты: терминалы с parent
-    for (const x of all) {
-      const tb = x.labels?.["herdr.tab"];
-      if (tb) {
-        const m = String(x.address).includes("/") ? `${String(x.address).split("/")[0]}/` : "";
-        const id = tb.includes("/") ? tb : m + tb;
-        tabTerms.set(id, [...(tabTerms.get(id) ?? []), x]);
+    // ygg: наведение на строку перерисовывает панель, а пересчёт всех сессий и проектов (копия ygg.ext, session()
+    // каждой вкладки) дорогой — панель тормозила под курсором (пользователь, 07.12.2026). Перерисовка только от
+    // наведения берёт посчитанное за последние 1,5 с: от наведения меняются лишь кнопки строки.
+    const reuse = this.hoverOnly && this.memo && !this.menu && !this.smenu && !this.popup && Date.now() - this.memo.at < 1500;
+    this.hoverOnly = false;
+    let ps, all, tabTerms, kids, projects, groups, live, sp, rows, sections, pinnedSorted;
+    if (reuse) ({ ps, all, tabTerms, kids, projects, groups, live, sp, rows, sections, pinnedSorted } = this.memo);
+    else {
+      ps = panes();
+      all = terminals();
+      // Терминалы вкладки — по метке herdr.tab: панели есть не у всех вкладок (не открытых с запуска).
+      tabTerms = new Map();
+      kids = new Map(); // субагенты: терминалы с parent
+      for (const x of all) {
+        const tb = x.labels?.["herdr.tab"];
+        if (tb) {
+          const m = String(x.address).includes("/") ? `${String(x.address).split("/")[0]}/` : "";
+          const id = tb.includes("/") ? tb : m + tb;
+          tabTerms.set(id, [...(tabTerms.get(id) ?? []), x]);
+        }
+        if (x.parent && x.state === "live") kids.set(x.parent, [...(kids.get(x.parent) ?? []), x]);
       }
-      if (x.parent && x.state === "live") kids.set(x.parent, [...(kids.get(x.parent) ?? []), x]);
+      // Только что убранные в архив из меню: прячем сразу, не дожидаясь, пока архив перечитается (раз в 3 с).
+      this.hiddenIds = new Set(shared("ygg.hidden") ?? []);
+      this.ext = shared("ygg.ext"); // один разбор за отрисовку: shared() отдаёт копию, а сортировка звала его на каждое сравнение
+      this.claudeRoutes = { ...this.ext?.mac?.routes, ...shared(ACCOUNT_ROUTES_KEY) };
+      this.chatAccounts = shared("ygg.chatAccount") ?? {};
+      this.retired = new Set(Object.values(this.claudeRoutes).flatMap((r) => r?.retired ?? []));
+      this.openChats = new Set([...all.map((x) => x.labels?.["herdr-chat.chat"]), ...ps.map((p) => p.props?.chat)].filter(Boolean));
+      for (const p of ps) if (p.terminal && !tabTerms.has(p.tab)) { const x = all.find((y) => y.address === p.terminal); if (x) tabTerms.set(p.tab, [x]); }
+      projects = this.cfg.projects ?? {};
+      groups = [...(this.cfg.groups ?? [])];
+      live = spaces();
+      // Проекты из сессий: вкладка — в проекте папки своей сессии, внешние сессии — по своему репозиторию.
+      const infoOf = new Map();
+      sp = this.catalog = sessionProjects({ live, known: this.known, ext: this.ext, cwdOf: (tab) => {
+        const info = this.session(tab, tabTerms, ps, kids);
+        infoOf.set(tab.id, info);
+        return info.cwd;
+      } });
+      for (const u of sp) for (const i of u.items) i.info = infoOf.get(i.tab.id);
+      if (!this.menu && !this.smenu && !this.popup) this.waitingNow = this.waiting(sp);
+      this.waitingIds = new Set((this.waitingNow ?? []).map((x) => x.tab.id));
+      if (!this.menu && !this.smenu && !this.popup) this.sweep(sp);
+      // Проекты без открытых пространств — для окна новой сессии (ygg-new), только когда их состав поменялся.
+      if (!this.menu && !this.smenu && !this.popup) {
+        const pub = sp.filter((u) => u.absent).map(({ name, folder, machine, codexTitle }) => ({ id: null, name, folder, machine, codexTitle: codexTitle ?? null, absent: true }));
+        const sig = JSON.stringify(pub);
+        if (sig !== this.pubSig) { this.pubSig = sig; setShared("ygg.projectCatalog", pub); }
+      }
+      // Пространства с одним видимым именем — один проект. Ключ хранения — имя главного (локального)
+      // пространства, чтобы порядок, свёрнутость и закрепление не терялись.
+      const byTitle = new Map();
+      for (const s of sp) { const title = projects[s.name]?.alias ?? s.codexTitle ?? s.name; byTitle.set(title, [...(byTitle.get(title) ?? []), s]); }
+      rows = byOrder([...byTitle].map(([title, ss]) => {
+        const main = ss.find((x) => !x.machine) ?? ss[0];
+        const conf = { ...ss.reduce((c, x) => ({ ...projects[x.name], ...c }), {}), ...projects[main.name] };
+        return { s: main, ss, title, conf, group: conf.group ?? this.groupOf[main.name] ?? "Без группы" };
+      }), this.order, (r) => r.s.name);
+      for (const r of rows) if (!groups.includes(r.group)) groups.push(r.group);
+      // Закреплённые проекты — первыми в своей группе.
+      sections = groups.map((g) => ({ g, list: rows.filter((r) => r.group === g)
+        .sort((a, b) => Number(this.pins.has(`p:${b.s.name}`)) - Number(this.pins.has(`p:${a.s.name}`))) })).filter((x) => x.list.length);
+      const pinned = [];
+      for (const u of sp) for (const i of u.items) if (this.pins.has(`s:${i.tab.id}`) && !this.waitingIds?.has(i.tab.id)) pinned.push(i);
+      pinnedSorted = byOrder(pinned, this.sorder.__pins ?? [], (i) => i.tab.id);
+    this.memo = { at: Date.now(), ps, all, tabTerms, kids, projects, groups, live, sp, rows, sections, pinnedSorted };
     }
-    // Только что убранные в архив из меню: прячем сразу, не дожидаясь, пока архив перечитается (раз в 3 с).
-    this.hiddenIds = new Set(shared("ygg.hidden") ?? []);
-    this.ext = shared("ygg.ext"); // один разбор за отрисовку: shared() отдаёт копию, а сортировка звала его на каждое сравнение
-    this.claudeRoutes = { ...this.ext?.mac?.routes, ...shared(ACCOUNT_ROUTES_KEY) };
-    this.chatAccounts = shared("ygg.chatAccount") ?? {};
-    this.retired = new Set(Object.values(this.claudeRoutes).flatMap((r) => r?.retired ?? []));
-    this.openChats = new Set([...all.map((x) => x.labels?.["herdr-chat.chat"]), ...ps.map((p) => p.props?.chat)].filter(Boolean));
-    for (const p of ps) if (p.terminal && !tabTerms.has(p.tab)) { const x = all.find((y) => y.address === p.terminal); if (x) tabTerms.set(p.tab, [x]); }
-    const projects = this.cfg.projects ?? {};
-    const groups = [...(this.cfg.groups ?? [])];
-    const live = spaces();
-    // Проекты из сессий: вкладка — в проекте папки своей сессии, внешние сессии — по своему репозиторию.
-    const infoOf = new Map();
-    const sp = this.catalog = sessionProjects({ live, known: this.known, ext: this.ext, cwdOf: (tab) => {
-      const info = this.session(tab, tabTerms, ps, kids);
-      infoOf.set(tab.id, info);
-      return info.cwd;
-    } });
-    for (const u of sp) for (const i of u.items) i.info = infoOf.get(i.tab.id);
-    if (!this.menu && !this.smenu && !this.popup) this.waitingNow = this.waiting(sp);
-    this.waitingIds = new Set((this.waitingNow ?? []).map((x) => x.tab.id));
-    if (!this.menu && !this.smenu && !this.popup) this.sweep(sp);
-    // Проекты без открытых пространств — для окна новой сессии (ygg-new), только когда их состав поменялся.
-    if (!this.menu && !this.smenu && !this.popup) {
-      const pub = sp.filter((u) => u.absent).map(({ name, folder, machine, codexTitle }) => ({ id: null, name, folder, machine, codexTitle: codexTitle ?? null, absent: true }));
-      const sig = JSON.stringify(pub);
-      if (sig !== this.pubSig) { this.pubSig = sig; setShared("ygg.projectCatalog", pub); }
-    }
-    // Пространства с одним видимым именем — один проект. Ключ хранения — имя главного (локального)
-    // пространства, чтобы порядок, свёрнутость и закрепление не терялись.
-    const byTitle = new Map();
-    for (const s of sp) { const title = projects[s.name]?.alias ?? s.codexTitle ?? s.name; byTitle.set(title, [...(byTitle.get(title) ?? []), s]); }
-    const rows = byOrder([...byTitle].map(([title, ss]) => {
-      const main = ss.find((x) => !x.machine) ?? ss[0];
-      const conf = { ...ss.reduce((c, x) => ({ ...projects[x.name], ...c }), {}), ...projects[main.name] };
-      return { s: main, ss, title, conf, group: conf.group ?? this.groupOf[main.name] ?? "Без группы" };
-    }), this.order, (r) => r.s.name);
-    for (const r of rows) if (!groups.includes(r.group)) groups.push(r.group);
-    // Закреплённые проекты — первыми в своей группе.
-    const sections = groups.map((g) => ({ g, list: rows.filter((r) => r.group === g)
-      .sort((a, b) => Number(this.pins.has(`p:${b.s.name}`)) - Number(this.pins.has(`p:${a.s.name}`))) })).filter((x) => x.list.length);
-    const pinned = [];
-    for (const u of sp) for (const i of u.items) if (this.pins.has(`s:${i.tab.id}`) && !this.waitingIds?.has(i.tab.id)) pinned.push(i);
-    const pinnedSorted = byOrder(pinned, this.sorder.__pins ?? [], (i) => i.tab.id);
     if (this.menu) return this.menuView(rows, t);
     if (this.smenu) return this.sessionMenu(rows, tabTerms, ps, kids, t);
     if (this.popup) {
