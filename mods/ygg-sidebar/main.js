@@ -252,7 +252,7 @@ export default class YggSidebar extends View {
   // Открыть здесь сессию, начатую вне Herdr. Занятую приложением Claude — копией (форк), иначе два процесса
   // пишут в один файл сессии. Codex сервера — чатом во вкладке этого Mac, как и свои спящие.
   async openExternal(sp, e) {
-    if (this.popup) { setShared("ygg.popHover", false); closeOverlay(props().overlay); }
+    if (this.popup) { setShared("ygg.popHover", false); setShared("ygg.popKey", null); closeOverlay(props().overlay); }
     let to = sp.id;
     if (sp.machine) to = await this.hostSpace(sp);
     else if (!to) [to] = await this.ensure([sp]);
@@ -742,7 +742,7 @@ export default class YggSidebar extends View {
       exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH" exec hc kill "$0"', t.address]).catch(() => {});
   }
   open(s, tab, info) {
-    if (this.popup) { setShared("ygg.popHover", false); closeOverlay(props().overlay); }
+    if (this.popup) { setShared("ygg.popHover", false); setShared("ygg.popKey", null); closeOverlay(props().overlay); }
     run("space.select", { id: s.id });
     // Codex на сервере открывается чатом и спящий, и проснувшийся в терминале, пока он не занят ходом
     // или вопросом: терминал закрывается, тред продолжает демон Codex машины.
@@ -964,9 +964,12 @@ export default class YggSidebar extends View {
   pop(key, n, again = false) {
     // В модах Herdr нет setTimeout: отложенное закрытие отменяется поколением (popGen), а не clearTimeout.
     this.popGen = (this.popGen ?? 0) + 1;
-    if (this.popKey === key && this.popId && !again) return;
+    if (shared("ygg.popKey") === key && this.popId && !again) return;
     if (this.popId) closeOverlay(shared("ygg.popId") ?? this.popId);
+    // Какой список сейчас текущий — общий для копий мода: прежний, ещё не успевший переоткрыться своей высоты,
+    // видит, что он уже не текущий, и закрывается сам (иначе два списка висели друг на друге).
     this.popKey = key;
+    setShared("ygg.popKey", key);
     const at = { x: (find(layout(), "sidebar")?.size?.px ?? RAIL) + 4, y: Math.max(8, (this.at?.y ?? 80) - 22) };
     const h = Math.min(POP_MAX, 52 + Math.max(1, n) * ROW);
     this.popId = openOverlay({ mod: "ygg-sidebar", kind: "popup", width: 320, height: h, at, props: { popup: key, at, h } });
@@ -979,7 +982,7 @@ export default class YggSidebar extends View {
       await cx.sleep(350);
       if (gen !== this.popGen || shared("ygg.popHover") || !this.popId) return;
       // Всплывашка могла переоткрыться своей высоты (render, ветка popup): закрываем ту, что открыта сейчас.
-      closeOverlay(shared("ygg.popId") ?? this.popId); this.popId = null; this.popKey = null;
+      closeOverlay(shared("ygg.popId") ?? this.popId); this.popId = null; this.popKey = null; setShared("ygg.popKey", null);
     });
   }
 
@@ -1089,6 +1092,7 @@ export default class YggSidebar extends View {
       // Окно открывается с высотой по открытым вкладкам, а в списке ещё спящие и внешние сессии. Когда список
       // измерен, всплывашка один раз переоткрывается своей полной высоты (менять размер открытого окна Herdr не даёт).
       const pp = props(), content = SCROLL.get("ygg-pop-list")?.content || 0;
+      if (shared("ygg.popKey") !== this.popup) { closeOverlay(pp.overlay); return div(); }
       const need = Math.min(POP_MAX, content + 14);
       if (content > 0 && !this.popResized && Math.abs(need - (pp.h ?? 0)) > 4) {
         this.popResized = true;
@@ -1100,7 +1104,12 @@ export default class YggSidebar extends View {
       return v_flex().id("ygg-pop").w_full().bg(t.popover ?? t.chrome).p(6).text_size(13)
         .on_hover((h, cx) => {
           setShared("ygg.popHover", h);
-          if (!h) cx.spawn(async (cx) => { await cx.sleep(350); if (!shared("ygg.popHover")) closeOverlay(props().overlay); });
+          if (!h) cx.spawn(async (cx) => {
+            await cx.sleep(350);
+            if (shared("ygg.popHover")) return;
+            if (shared("ygg.popKey") === this.popup) setShared("ygg.popKey", null);
+            closeOverlay(props().overlay);
+          });
         })
         .child(r ? thin("ygg-pop-list", v_flex().id("ygg-pop-list").w_full().child(this.project(r.s.name, r.title, r.ss, r.conf, r.group, tabTerms, ps, kids, t)), ph) : div());
     }
