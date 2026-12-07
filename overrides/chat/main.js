@@ -824,6 +824,7 @@ export default class HerdrChat extends View {
     // (number keys, Enter and Esc answer while it's empty).
     this.dialog.sync(s.dialog);
     this.keepAuto(s, cx);
+    this.keepEffort(s, cx);
     this.composer.dialogKeys = s.dialog?.method === "select" || s.dialog?.method === "confirm";
     this.composer.askCard = s.dialog?.method === "permission" || s.dialog?.method === "questions" ? s.dialog.method : null;
     if (s.editorText != null && s.editorText !== this.editorAcked) {
@@ -931,7 +932,7 @@ export default class HerdrChat extends View {
       return this.openModelPicker(cx);
     }
     if (name === "thinking") {
-      if (rest) return this.fire("set_thinking", { level: rest }, cx);
+      if (rest) { this.effortChosen = rest; return this.fire("set_thinking", { level: rest }, cx); }
       return this.openThinkingPicker(cx);
     }
     if (name === "resume") return this.openSessionsPicker(cx);
@@ -1188,6 +1189,17 @@ export default class HerdrChat extends View {
     this.req("set_permission_mode", { mode: auto.id }, cx).catch(() => {});
   }
 
+  // ygg: мышление — medium, а не пустое «default» (агент не сообщил уровень, работает как решит сам; пользователь,
+  // 07.12.2026). Уровень, выбранный в чате руками, ставится снова, если агент после перезапуска его потерял.
+  keepEffort(s, cx) {
+    if (this.sub || s.thinking) return;
+    const levels = this.thinkingLevels();
+    const want = this.effortChosen && levels.includes(this.effortChosen) ? this.effortChosen : levels.includes("medium") ? "medium" : null;
+    if (!want || Date.now() - (this.effortAt ?? 0) < 3000) return;
+    this.effortAt = Date.now();
+    this.req("set_thinking", { level: want }, cx).catch(() => {});
+  }
+
   // Режим, выбранный руками: «Спрашивать» больше не меняем на «Авто», любой другой — снова можно.
   chooseMode(id, cx) {
     this.askChosen = modeLook({ id }).key === "ask";
@@ -1213,6 +1225,7 @@ export default class HerdrChat extends View {
     if (!levels.length) return this.flash(`${this.providerName()} has no thinking levels for this model`, cx);
     const next = levels[(levels.indexOf(this.store.state.thinking) + 1) % levels.length]; // unknown or unset: the first
     this.flash(`Thinking: ${next}`, cx);
+    this.effortChosen = next;
     this.fire("set_thinking", { level: next }, cx);
   }
 
@@ -1384,6 +1397,7 @@ export default class HerdrChat extends View {
     const items = this.thinkingLevels().map((l) => ({ value: l, label: l, current: l === cur }));
     this.openPicker(new Picker("thinking", "Thinking level", items, (it, cx) => {
       this.closePicker(cx);
+      this.effortChosen = it.value;
       this.fire("set_thinking", { level: it.value }, cx);
     }, { hint: keyHint("effort") }), cx);
   }
