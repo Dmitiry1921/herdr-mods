@@ -100,7 +100,9 @@ export class Timeline {
     }
     this.offsets = new Map(rows.map((i) => [items[i].id, offs[i]]));
     this.shown = rows.map((i) => items[i].id);
-    if (this.top < 300 && onNearTop && !this.sticky) onNearTop();
+    // ygg: следующая пачка истории — за три экрана до верха (не меньше 2000 px), а не у самого потолка: пока листаешь,
+    // она успевает прийти выше экрана, и в потолок не упираешься (пользователь, 07.12.2026)
+    if (this.top < Math.max(2000, this.viewH * 3) && onNearTop && !this.sticky) onNearTop();
     else if (this.sticky && total < this.viewH && onNearTop) onNearTop();
     const measured = (it) => div().id(`row-${it.id}`).w_full()
       .child(row(it)).on_size_change((s, cx) => {

@@ -2634,7 +2634,7 @@ export default class HerdrChat extends View {
     const before = this.store.items[0]?.id;
     cx.spawn(async (cx) => {
       try {
-        const d = await this.req("history", { before, limit: 100 }, cx);
+        const d = await this.req("history", { before, limit: 200 }, cx); // ygg: пачка побольше — реже подгрузки
         const older = d?.items ?? [];
         this.timeline.prepended(older);
         this.store.prepend(older, d?.hasOlder);
