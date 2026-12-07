@@ -2,7 +2,7 @@ import { appHome, hc, home, readTextFile, terminals } from "herdr";
 import { exists } from "fs/promises";
 import { openLink } from "./transport.js";
 import { DEFAULT_PROVIDER, MOD, message } from "./util.js";
-import { CLAUDE_AUTH_ENV, claudeEnvArgs, profileForSession } from "./claude-profiles.mjs";
+import { CLAUDE_AUTH_ENV, accountRouteFile, claudeEnvArgs, profileForSession } from "./claude-profiles.mjs";
 
 export const stateDir = () => `${appHome()}/data/herdr-chat`;
 export const registryPath = (chat) => `${stateDir()}/chats/${chat}.json`;
@@ -100,6 +100,14 @@ export class Connection {
     this.attempt = 0;
   }
 
+  claudeSession(entry) {
+    const route = this.accountRoute;
+    // An older registry still points to the previous account. A newer one can
+    // point to a different conversation selected with /resume or /new.
+    if (route && !(entry?.startedAt >= route.at && profileForSession(appHome(), entry.sessionFile) === route.profile)) return route.session;
+    return entry?.sessionFile ?? this.o.session ?? null;
+  }
+
   set(status, error, cx) {
     if (this.status === status && this.error === error) return;
     this.status = status;
@@ -136,6 +144,10 @@ export class Connection {
   // One connection attempt and, when it works, its whole read loop.
   async once(cx) {
     const entry = await readRegistry(this.o.chat);
+    if (!this.o.remote && !this.o.attachOnly && (this.o.provider ?? entry?.provider ?? DEFAULT_PROVIDER) === "claude") {
+      const route = await readJson(accountRouteFile(appHome(), this.o.chat));
+      if (typeof route.profile === "string") this.accountRoute = route;
+    }
     if (!entry?.port || !entry?.pid) {
       await this.ensureHost(cx, entry);
       return;
@@ -194,6 +206,7 @@ export class Connection {
   // No host answered: start one, unless a live terminal already runs it
   // (it may still be starting) or we just did.
   async ensureHost(cx, entry) {
+    if (this.o.paused?.()) return;
     const live = hostTerminal(this.o.chat);
     // A sub-agent's chat only attaches: its host is the parent's to start and end.
     if (this.o.attachOnly) {
@@ -231,7 +244,8 @@ export class Connection {
     }
     const env = { ...agent.env, ...(this.o.hostEnv ?? {}) };
     if (cfg.node) env.HERDR_CHAT_NODE = cfg.node;
-    let session = this.o.session ?? entry?.sessionFile ?? null;
+    const route = provider === "claude" ? this.accountRoute : null;
+    let session = provider === "claude" ? this.claudeSession(entry) : this.o.session ?? entry?.sessionFile ?? null;
     // ygg: Codex moves a rollout between sessions/YYYY/MM/DD and archived_sessions on archive and
     // unarchive; a path recorded before that is gone, and the chat would start empty. Find the same file.
     if (!this.o.remote && session && /\/\.codex\/(archived_)?sessions\//.test(session) && !(await exists(session))) {
@@ -241,7 +255,7 @@ export class Connection {
         if (alt && alt !== session && await exists(alt)) { session = alt; break; }
       }
     }
-    const profile = provider === "claude" && !this.o.remote ? this.o.claudeProfile || profileForSession(appHome(), session) : "";
+    const profile = provider === "claude" && !this.o.remote ? route?.profile ?? (this.o.claudeProfile || profileForSession(appHome(), session)) : "";
     if (profile) {
       for (const key of [...CLAUDE_AUTH_ENV, "CLAUDE_CONFIG_DIR"]) delete env[key];
     }
@@ -267,7 +281,9 @@ export class Connection {
       ...(agent.command ? [`--${provider}`, agent.command] : []),
       ...(agent.args.length ? ["--", ...agent.args] : []),
     ];
-    const r = await hc(args);
+    if (this.o.paused?.()) return;
+    this.launching = hc(args);
+    const r = await this.launching.finally(() => { this.launching = null; });
     this.o.log?.(`hc run host: code ${r.code} ${r.stdout.trim()} ${r.stderr.trim()}`);
     if (r.code !== 0) {
       this.startFailed = true;

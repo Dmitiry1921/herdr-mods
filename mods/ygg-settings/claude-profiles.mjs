@@ -1,5 +1,8 @@
 export const PRIMARY = { id: "", name: "Основной" };
 export const PROFILES_KEY = "ygg.claudeProfiles";
+export const ACCOUNT_ROUTES_KEY = "ygg.claudeAccountRoutes";
+export const ACCOUNT_PICKER_KEY = "ygg.claudeAccountPicker";
+export const accountRouteFile = (app, chat) => `${app}/data/herdr-chat/claude-accounts/${chat}.json`;
 
 export function profilePath(app, id) {
   if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(id)) throw new Error("Некорректный идентификатор аккаунта Claude");
@@ -17,6 +20,7 @@ export function parseProfiles(raw) {
 export const SESSION_NODE = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); exec "${n:-node}" "$0" "$@"';
 export const sessionOpsArgs = (app, ...args) =>
   [`HERDR_APP_HOME=${app}`, "sh", "-c", SESSION_NODE, `${app}/mods/ygg-sidebar/session-ops.mjs`, ...args];
+export const SESSION_OP_TIMEOUT = 120000;
 
 export function profileForSession(app, file) {
   const base = `${app}/data/ygg-settings/claude/`;

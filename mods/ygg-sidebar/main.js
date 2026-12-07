@@ -10,7 +10,7 @@ import { spaces, terminals, panes, machines, layout, shared, setShared, openOver
 import { randomBytes } from "crypto";
 import { sameFolder, sessionProjects } from "./project-catalog.js";
 import { ProjectDialog } from "./project-dialog.js";
-import { PRIMARY, PROFILES_KEY, SESSION_NODE as RUN, claudeEnvArgs, parseProfiles, profileForSession, profilesFile, sessionOpsArgs } from "./claude-profiles.mjs";
+import { ACCOUNT_PICKER_KEY, ACCOUNT_ROUTES_KEY, PRIMARY, PROFILES_KEY, SESSION_NODE as RUN, SESSION_OP_TIMEOUT, claudeEnvArgs, parseProfiles, profileForSession, profilesFile, sessionOpsArgs } from "./claude-profiles.mjs";
 
 // Прокрутка с тонким полупрозрачным ползунком (2 px). Ширину встроенной полосы gpui задать не даёт, а смещение не отдаёт,
 // поэтому прокрутка своя, как в ленте чата: колесо и трекпад двигают содержимое, ползунок рисуется по тем же числам.
@@ -57,7 +57,7 @@ const sshTarget = async (name) => {
   }
   return TARGETS[name] ?? name;
 };
-const ops = (...args) => exec("env", sessionOpsArgs(appHome(), ...args), { timeout: 40000 }).then((r) => JSON.parse(r.stdout || "{}")).catch((e) => ({ ok: false, error: String(e) }));
+const ops = (...args) => exec("env", sessionOpsArgs(appHome(), ...args), { timeout: args[0] === "fork" && args[1] === "claude" ? SESSION_OP_TIMEOUT : 40000 }).then((r) => JSON.parse(r.stdout || "{}")).catch((e) => ({ ok: false, error: String(e) }));
 const shellQuote = (s) => "'" + s.replace(/'/g, "'\\''") + "'";
 const copy = (text) => exec("sh", ["-c", 'printf %s "$0" | pbcopy', text]);
 // ponytail: временный лог кликов, убрать после разбора.
@@ -205,7 +205,7 @@ export default class YggSidebar extends View {
     const known = new Set([...(d.mac?.known ?? []).flatMap((k) => (typeof k === "string" ? [k] : this.openChats?.has(k.chat) ? [k.id] : [])), ...taken, ...[...(this.chatIds ?? [])].filter(([c]) => this.openChats?.has(c)).map(([, id]) => id)]);
     const out = [], seen = new Set();
     for (const sp of ss) for (const e of sp.ext ?? []) {
-      if (known.has(e.id) || seen.has(e.id) || this.archive.some((a) => String(a.session ?? "").includes(e.id))) continue;
+      if (this.retired.has(e.file) || known.has(e.id) || seen.has(e.id) || this.archive.some((a) => String(a.session ?? "").includes(e.id))) continue;
       seen.add(e.id);
       out.push({ s: sp, ext: e });
     }
@@ -225,6 +225,8 @@ export default class YggSidebar extends View {
       this.titleOf = new Map(all.map((e) => [e.id, e.title]));
     }
     if (x.ext) return x.ext.born ?? x.ext.at;
+    const original = this.claudeRoutes[x.info.chatId]?.born;
+    if (original) return original;
     const id = sid(x), known = id && this.bornOf.get(id);
     if (known) return known;
     this.seen ??= loadJSON("ygg.seen", {});
@@ -557,8 +559,13 @@ export default class YggSidebar extends View {
         if (r?.ok) this.openChat(s.id, `${tab.name ?? "Сессия"} · форк`, info.kind, cwd, r.path);
       }), local && agent))
       .when(local && agent && info.kind === "claude" && this.claudeProfiles.length > 1, (el) => el.child(
-        item("claude-profile", "users", "Продолжить под аккаунтом", "Клик — выбрать аккаунт для копии переписки",
-          (cx) => { this.view = "claude-profile"; cx.notify(); }, true, svg(`${ICONS}/chevron-right.svg`).size(12).text_color(t.dim))))
+        item("claude-profile", "users", "Продолжить под аккаунтом", info.chat ? "Выбрать аккаунт в этой вкладке" : "Выбрать аккаунт для копии переписки",
+          (cx) => {
+            if (!info.chat) { this.view = "claude-profile"; cx.notify(); return; }
+            close();
+            this.open(s, tab, info);
+            setShared(ACCOUNT_PICKER_KEY, { chat: info.chatId, at: Date.now() });
+          }, true, svg(`${ICONS}/chevron-right.svg`).size(12).text_color(t.dim))))
       // Рядом с открытым чатом: сессия переезжает из своей вкладки в панель рядом (два чата на одну сессию нельзя).
       .child(item("split", "columns-3", "Разделить окно", "Сессия рядом с открытым чатом, в той же вкладке. Клик — выбрать сторону",
         (cx) => { this.view = "split"; cx.notify(); }, true, svg(`${ICONS}/chevron-right.svg`).size(12).text_color(t.dim)))
@@ -657,7 +664,7 @@ export default class YggSidebar extends View {
     const status = st === "error" ? "blocked" : st;
     const subs = ts.flatMap((t) => kids.get(t.address) ?? []);
     chatId ??= chatPane?.props?.chat ?? null;
-    const claudeProfile = chatPane?.props?.claudeProfile || profileForSession(appHome(), chatPane?.props?.session);
+    const claudeProfile = this.claudeRoutes[chatId]?.profile ?? (chatPane?.props?.claudeProfile || profileForSession(appHome(), chatPane?.props?.session));
     return { kind, status, parked: !status && parked ? parked : null, sleepId: parked ?? claudeId, chatId,
       cwd: chatPane?.props?.cwd ?? cwd, subs, chat: Boolean(chatPane), title, claudeProfile };
   }
@@ -778,7 +785,7 @@ export default class YggSidebar extends View {
 
   sessionNode(s, tab, info, last, t, flat = false) {
     const remote = Boolean(s.machine);
-    const sleeping = !info.status;
+    const sleeping = !info.status && !tab.active;
     const tip = info.status ? TIP[info.status] : remote ? TIP.remote : info.parked ? TIP.parked : "Терминал. Клик — открыть вкладку";
     const pkey = `s:${tab.id}`;
     const mk = this.mark(info, remote, t);
@@ -844,7 +851,7 @@ export default class YggSidebar extends View {
     const taken = all.flatMap((i) => [i.info.sleepId, i.info.parked].filter(Boolean));
     const ext = this.external(ss.filter((x) => !this.cfg.projects?.[x.name]?.noExternal), taken);
     // Боковые сессии Claude — под родителем, как в Claude. Родитель — сессия списка или вкладка (спящая или чат).
-    const chatSid = new Map([...(this.ext?.mac?.known ?? []).filter((k) => typeof k !== "string").map((k) => [k.chat, k.id]), ...(this.chatIds ?? [])]);
+    const chatSid = new Map([...(this.chatIds ?? []), ...(this.ext?.mac?.known ?? []).filter((k) => typeof k !== "string").map((k) => [k.chat, k.id])]);
     const sid = (x) => (x.ext ? x.ext.id : x.info.sleepId ?? chatSid.get(x.info.chatId) ?? null);
     const ids = new Set([...all.map(sid), ...ext.map(sid)].filter(Boolean));
     const kidsOf = new Map();
@@ -888,8 +895,9 @@ export default class YggSidebar extends View {
     // наверху просят решить, нужны ли они ещё (пользователь, 21.11.2026). Вкладка без известной даты — с момента, как её
     // увидела панель. Работающие и свежие внешние видны всегда, остальные добирают до N сверху, то есть самые старые.
     const every = [...items.filter((x) => !nested.has(x)), ...roots].sort((a, b) => this.born(a, sid) - this.born(b, sid));
-    let room = Math.max(0, limit - items.filter((i) => i.info.status).length - fresh.length);
-    const shown = open ? every : every.filter((i) => i.info?.status || (i.ext && i.ext.at > day) || room-- > 0);
+    const visible = (i) => i.info?.status || (i.tab?.active && i.s.active) || (i.ext && i.ext.at > day);
+    let room = Math.max(0, limit - items.filter(visible).length - fresh.length);
+    const shown = open ? every : every.filter((i) => visible(i) || room-- > 0);
     const hidden = every.length - shown.length;
     const more = !this.popup && (open || hidden > 0) ? [div().id(`more-${key}`).ml(4).mt(2).mb(4).px(8).h(24).flex().items_center().self_start().rounded(6)
       .text_size(12).text_color(t.dim).bg(t.hover).cursor_pointer().hover((st) => st.text_color(t.foreground))
@@ -981,6 +989,8 @@ export default class YggSidebar extends View {
       if (x.parent && x.state === "live") kids.set(x.parent, [...(kids.get(x.parent) ?? []), x]);
     }
     this.ext = shared("ygg.ext"); // один разбор за отрисовку: shared() отдаёт копию, а сортировка звала его на каждое сравнение
+    this.claudeRoutes = { ...this.ext?.mac?.routes, ...shared(ACCOUNT_ROUTES_KEY) };
+    this.retired = new Set(Object.values(this.claudeRoutes).flatMap((r) => r?.retired ?? []));
     this.openChats = new Set([...all.map((x) => x.labels?.["herdr-chat.chat"]), ...ps.map((p) => p.props?.chat)].filter(Boolean));
     for (const p of ps) if (p.terminal && !tabTerms.has(p.tab)) { const x = all.find((y) => y.address === p.terminal); if (x) tabTerms.set(p.tab, [x]); }
     const projects = this.cfg.projects ?? {};

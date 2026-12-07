@@ -29,7 +29,7 @@ import { modeList } from "./modes.js";
 import { View, div } from "gpui-kit";
 import { fps_monitor } from "gpui-fps";
 import { v_flex, h_flex, Popup } from "gpui-base";
-import { agents, appHome, closeOverlay, exec, focused, hc, home, nextCommand, notify, openOverlay, panes, props, readTextFile, run, settings, setShared, shared, spaces, terminals, theme, updates, window as appWindow } from "herdr";
+import { agents, appHome, closeOverlay, exec, focused, hc, home, nextCommand, notify, openOverlay, panes, props, readTextFile, run, settings, setShared, shared, spaces, terminals, theme, updates, window as appWindow, writeTextFile } from "herdr";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
 import { modPanes, readDoc } from "./place.js";
@@ -37,7 +37,7 @@ import { getDoc, hideHost, locate } from "./hostpane.js";
 import { SHORTCUTS, actionName, errors as keyErrors, keyHint, loadShortcuts, shortcuts, withKey } from "./shortcuts.js";
 import { keepKeys } from "./keymap.js";
 import { Connection, hostTerminal, readConfig, readRegistry, runsHost } from "./connection.js";
-import { PRIMARY, PROFILES_KEY, claudeEnvArgs, parseProfiles, profileForSession, profilesFile, sessionOpsArgs } from "./claude-profiles.mjs";
+import { ACCOUNT_PICKER_KEY, ACCOUNT_ROUTES_KEY, PRIMARY, PROFILES_KEY, SESSION_OP_TIMEOUT, accountRouteFile, claudeEnvArgs, parseProfiles, profileForSession, profilesFile, sessionOpsArgs } from "./claude-profiles.mjs";
 import { Store } from "./store.js";
 import { Timeline } from "./timeline.js";
 import { lineOf, planProgress, row, samePlan } from "./cards.js";
@@ -161,6 +161,7 @@ export default class HerdrChat extends View {
       handOver: p.afterPid ? { pid: p.afterPid, model: p.model ?? null, thinking: p.thinking ?? null } : null,
       attachOnly: Boolean(this.sub),
       place: () => this.findPlace(),
+      paused: () => this.switchingClaude?.preparing,
       onRecord: (rec, cx) => this.onRecord(rec, cx),
       onFlush: (cx) => { this.debug.mark(); cx.notify(); },
       onChange: (cx) => { this.debug.mark(); cx.notify(); },
@@ -354,8 +355,20 @@ export default class HerdrChat extends View {
     // background tab must never pull the person over to it.
     const shown = Boolean(me) && focused()?.tab === me.tab;
     if (!this.sub) {
+      if (shown) {
+        const pick = shared(ACCOUNT_PICKER_KEY);
+        if (pick?.chat === this.chat) {
+          setShared(ACCOUNT_PICKER_KEY, null);
+          if (Date.now() - pick.at < 10000 && this.picker?.kind !== "claude-account") this.openClaudeAccountPicker(cx);
+        }
+      }
       if (this.healHost(cx)) changed = true;
       if (this.updateTick(cx)) changed = true;
+      if (this.switchingClaude?.deadline && (this.conn.status === "failed" || Date.now() > this.switchingClaude.deadline)) {
+        this.switchingClaude = null;
+        this.flash("Claude не успел запуститься под выбранным аккаунтом", cx);
+        changed = true;
+      }
       this.keepHostHidden(me, cx);
       if (this.redirectFocus(cx)) changed = true;
     }
@@ -429,6 +442,7 @@ export default class HerdrChat extends View {
   // on the same session (the registry keeps it). Only once the place is
   // certain (the layout document). The new host gets a new hidden pane.
   healHost(cx) {
+    if (this.switchingClaude) return false;
     // The old host, shutting down, can still take a reconnect (its welcome clears
     // autoStart): once its terminal has ended, start the new one for certain.
     const hl = this.healing;
@@ -470,7 +484,7 @@ export default class HerdrChat extends View {
 
   // A replacement host is on its way (replaceHost): the old one's bye and welcome are ours.
   replacing() {
-    return Boolean(this.healing && !this.healing.restarted);
+    return Boolean(this.switchingClaude || (this.healing && !this.healing.restarted));
   }
 
   // A host older than the install (update.js): restart it once the person asked and the chat is quiet.
@@ -762,6 +776,7 @@ export default class HerdrChat extends View {
 
   onRecord(rec, cx) {
     if (rec.t === "welcome") {
+      if (this.conn.accountRoute) this.publishClaudeRoute(this.conn.accountRoute);
       cx.spawn(async (cx) => {
         const note = await this.updater.onWelcome(rec, this.healing?.oldPid);
         if (note) this.flash(note, cx);
@@ -795,6 +810,9 @@ export default class HerdrChat extends View {
 
   afterState(cx) {
     const s = this.store.state;
+    if (this.switchingClaude && !this.switchingClaude.preparing &&
+        (s.error || s.phase === "exited" || s.phase === "conflict" || s.dialog ||
+         (s.phase !== "starting" && !s.historyPending))) this.switchingClaude = null;
     // A permission or questions card leaves the keyboard in the composer
     // (number keys, Enter and Esc answer while it's empty).
     this.dialog.sync(s.dialog);
@@ -849,6 +867,7 @@ export default class HerdrChat extends View {
   // `mode`: "auto" (Enter: steers while the agent works) or "followUp" (Alt+Enter: after this run).
   // A follow-up taken out of its lane for editing goes back to it on Enter (its lane never changes implicitly).
   send(cx, mode = "auto") {
+    if (this.switchingClaude) return;
     // ygg: Enter во время диктовки ждёт последний проход распознавания и отправляет уже полный текст.
     if (this.composer.finishDictation((cx) => this.send(cx, mode))) { cx.notify(); return this.flash("Дораспознаю речь и отправлю", cx); }
     if (mode === "auto" && this.editingQueued?.lane === "followUp") mode = "followUp";
@@ -883,14 +902,16 @@ export default class HerdrChat extends View {
 
   abort(cx) {
     this.fire("abort", {}, cx, (d, cx) => {
-      const restored = (d?.restored ?? []).filter(Boolean);
-      if (restored.length) {
-        const now = this.composer.value.trim();
-        this.composer.set([...restored, ...(now ? [now] : [])].join("\n\n"));
-      }
+      this.restoreQueuedDraft(d);
       this.composer.focus();
       cx.notify();
     });
+  }
+
+  restoreQueuedDraft(d) {
+    const restored = (d?.restored ?? []).filter(Boolean);
+    const now = this.composer.value.trim();
+    if (restored.length) this.composer.set([...restored, ...(now ? [now] : [])].join("\n\n"));
   }
 
   clientCommand(name, rest, cx) {
@@ -1193,20 +1214,21 @@ export default class HerdrChat extends View {
   }
 
   // A new chat tab beside this one: same agent, this folder, or `cwd` on `session` (/resume, another folder's).
-  newChat(cx, { cwd = this.cwd, session = null, claudeProfile = this.claudeAccountId(),
-    chat = `c-${randomBytes(4).toString("hex")}`, name } = {}) {
+  newChat(cx, { cwd = this.cwd, session = null } = {}) {
     const place = this.findPlace();
     const provider = this.providerId();
     const hostEnv = props()?.hostEnv; // (E2E: the fake agent's scenario)
+    const chat = `c-${randomBytes(4).toString("hex")}`;
+    const claudeProfile = this.claudeAccountId();
     this.lastNewChat = chat;
-    run("tab.new", { name: name || provider, ...(place?.space ? { space: place.space } : {}), mod: MOD,
+    run("tab.new", { name: provider, ...(place?.space ? { space: place.space } : {}), mod: MOD,
       props: { chat, provider, ...(cwd ? { cwd } : {}), ...(session ? { session } : {}), ...(hostEnv ? { hostEnv } : {}),
         ...(provider === "claude" && claudeProfile ? { claudeProfile } : {}) } });
     this.debug.mark();
   }
 
   claudeAccountId() {
-    return this.claudeProfile || profileForSession(appHome(), this.store.state.sessionFile);
+    return this.conn.accountRoute?.profile ?? (this.claudeProfile || profileForSession(appHome(), this.store.state.sessionFile));
   }
 
   claudeAccount() {
@@ -1221,7 +1243,7 @@ export default class HerdrChat extends View {
     const profiles = shared(PROFILES_KEY) ?? [account];
     const rows = profiles.map((p) => ({
       value: p.id, label: p.name, current: p.id === account.id,
-      detail: p.id === account.id ? "Текущий аккаунт" : "Продолжить в новой вкладке",
+      detail: p.id === account.id ? "Текущий аккаунт" : "Продолжить в этой вкладке",
     }));
     this.openPicker(new Picker("claude-account", "Аккаунт Claude Code", rows, (it, cx) => {
       this.closePicker(cx);
@@ -1231,38 +1253,70 @@ export default class HerdrChat extends View {
 
   switchClaudeAccount(claudeProfile, cx) {
     if (this.switchingClaude) return;
-    this.switchingClaude = true;
-    this.flash("Открываю чат под другим аккаунтом…", cx);
+    if (this.store.state.phase === "handoff" || this.handoff) return this.flash("Вернись из терминала Claude в чат, чтобы сменить аккаунт", cx);
+    const switching = this.switchingClaude = { preparing: true };
+    this.flash(null, cx);
     cx.spawn(async (cx) => {
+      let stopping = false;
       try {
         const app = appHome(), cwd = this.cwd ?? home();
-        const original = props()?.session;
-        const source = this.store.state.sessionFile || (await readRegistry(this.chat))?.sessionFile || original;
-        const needsHistory = original || this.store.working() || this.store.hasOlder || this.store.items.some((it) => it.kind !== "notice");
-        let session = null;
+        const routeFile = accountRouteFile(app, this.chat);
+        const raw = await readTextFile(routeFile);
+        const previous = raw ? JSON.parse(raw) : null;
+        const needsHistory = this.store.working() || this.store.hasOlder || this.store.items.some((it) => it.kind !== "notice");
+        const launch = await this.conn.launching?.catch(() => null);
+        const old = hostTerminal(this.chat)?.address ?? (launch?.code === 0 ? JSON.parse(launch.stdout).address : null);
+        if (this.conn.status === "connected") {
+          const queue = this.store.state.queue;
+          if (queue.steering.length || queue.followUp.length) this.restoreQueuedDraft(await this.req("abort", {}, cx));
+          stopping = true;
+          await this.req("shutdown", {}, cx, { timeout: 5000 }).catch(() => old && hc(["kill", old]));
+        } else if (old) {
+          stopping = true;
+          await hc(["kill", old]);
+        }
+        const deadline = Date.now() + 8000;
+        while (hostTerminal(this.chat) || this.conn.status === "connected") {
+          if (Date.now() > deadline) throw new Error("Предыдущий процесс Claude ещё работает. Попробуй снова");
+          await cx.sleep(100);
+        }
+        const entry = await readRegistry(this.chat);
+        const source = this.conn.claudeSession(entry);
+        let session = null, born = previous?.born;
         if (source) {
-          const r = await exec("env", sessionOpsArgs(app, "fork", "claude", source, cwd, claudeProfile), { timeout: 40000 });
+          const dir = claudeProfile ? null : props()?.hostEnv?.CLAUDE_CONFIG_DIR ?? (await readConfig()).agent("claude").env.CLAUDE_CONFIG_DIR;
+          const argv = sessionOpsArgs(app, "fork", "claude", source, cwd, claudeProfile);
+          if (dir) argv.unshift(`CLAUDE_CONFIG_DIR=${dir}`);
+          const r = await exec("env", argv, { timeout: SESSION_OP_TIMEOUT });
           const result = JSON.parse(r.stdout || "{}");
-          if (result.ok && result.path) session = result.path;
-          else if (needsHistory || !["missing", "empty"].includes(result.code)) {
+          if (result.path && (result.ok || (!needsHistory && ["missing", "empty"].includes(result.code)))) session = result.path;
+          else {
             throw new Error(result.error || r.stderr || "Не удалось скопировать историю");
           }
+          born ??= result.born;
         } else if (needsHistory) throw new Error("Claude ещё не сохранил историю. Попробуй через несколько секунд");
-
-        const chat = `c-${randomBytes(4).toString("hex")}`;
-        const draft = this.draftJSON();
-        if (draft !== "{}") {
-          await fs.mkdir(`${app}/data/chat-drafts`, { recursive: true });
-          await fs.writeFile(this.draftFile(chat), draft);
-        }
-        this.newChat(cx, { cwd, session, claudeProfile, chat, name: session ? this.displayName() : null });
-        this.flash(null, cx);
+        const retired = [...new Set([...(previous?.retired ?? []), ...(source ? [source] : [])])];
+        const route = { profile: claudeProfile, session, retired, born, at: Date.now() };
+        await writeTextFile(routeFile, JSON.stringify(route), raw);
+        this.conn.accountRoute = route;
+        this.publishClaudeRoute(route);
+        switching.preparing = false;
+        switching.deadline = Date.now() + 60000;
+        this.byeAt = null;
+        this.conn.restart();
       } catch (e) {
+        this.switchingClaude = null;
+        if (stopping) this.conn.restart();
         this.flash(`Аккаунт Claude: ${message(e)}`, cx);
-      } finally {
-        this.switchingClaude = false;
       }
+      this.debug.mark();
+      cx.notify();
     });
+  }
+
+  publishClaudeRoute(route) {
+    const routes = shared(ACCOUNT_ROUTES_KEY) ?? {};
+    if (routes[this.chat]?.at !== route.at) setShared(ACCOUNT_ROUTES_KEY, { ...routes, [this.chat]: route });
   }
 
   openModelPicker(cx) {
@@ -1966,7 +2020,7 @@ export default class HerdrChat extends View {
           if (!d?.argv?.length) throw new Error("this chat has no session yet");
           argv = prog ? withProgram(d.argv, prog) : [...d.argv];
         } else argv = prog ? withProgram(utilityArgv, prog) : [...utilityArgv];
-        const profile = this.claudeProfile || profileForSession(appHome(), this.store.state.sessionFile);
+        const profile = this.claudeAccountId();
         if (this.providerId() === "claude" && profile) argv = ["/usr/bin/env", ...claudeEnvArgs(appHome(), profile), ...argv];
         // No herdr.space/tab labels: no pane, so the layout and the chat's tab stay as they are.
         const r = await hc(["run", "--bg", "--json", "--no-parent", "--name", `chat-tui-${this.chat}`, "--cwd", this.cwd ?? this.store.state.cwd ?? "/",
@@ -2196,6 +2250,7 @@ export default class HerdrChat extends View {
       provider: s.provider ?? this.conn.provider ?? this.provider ?? null, providerName: this.providerName(),
       capabilities: s.capabilities ?? null, permissionMode: s.permissionMode ?? null,
       phase: s.phase, error: s.error, model: s.model ? `${s.model.provider}/${s.model.id}` : null, thinking: s.thinking,
+      claudeAccount: this.claudeAccount()?.id ?? null, switchingClaude: Boolean(this.switchingClaude),
       sessionFile: s.sessionFile, sessionName: s.sessionName, usage: s.usage, queue: s.queue,
       plan: s.plan?.steps?.length ? { ...planProgress(s.plan), steps: s.plan.steps.map((x) => [x.text, x.status]), open: Boolean(this.planOpen) } : null,
       dialog: s.dialog ? { id: s.dialog.id, method: s.dialog.method, title: s.dialog.title, value: this.dialog.field ? this.dialog.value() : null,
@@ -2264,6 +2319,7 @@ export default class HerdrChat extends View {
         .border_1().border_color(i === 0 ? t.solid : t.input).text_size(12).hover((x) => x.opacity(0.85))
         .on_click((_e, cx) => this.control(what, cx)).child(label)));
     const restart = (label) => [["banner-btn", label, "restart"]];
+    if (this.switchingClaude && c.status !== "failed") return null;
     if (this.sub && (c.status === "stopped" || c.status === "failed")) return row(t.muted, icon("info", 13), "The sub-agent ended. Its parent started it and ends it; the session is kept.");
     if (c.status === "stopped" && this.byeAt) return row(t.muted, icon("info", 13), "This chat was closed: its session moved to another chat (Take over there).", restart("Reopen here"));
     if (c.status === "stopped") return row(t.blocked, icon("alert", 13), "The chat's host stopped. The session is kept.", restart("Restart"));
@@ -2367,7 +2423,7 @@ export default class HerdrChat extends View {
 
   // ygg: черновик поля ввода (текст и картинки) переживает перезагрузку мода, «Обновить» и перезапуск Herdr:
   // пишется в data/chat-drafts/<chat>.json при каждом изменении, читается при открытии чата. Не отправляется.
-  draftFile(chat = this.chat) { return `${appHome()}/data/chat-drafts/${chat}.json`; }
+  draftFile() { return `${appHome()}/data/chat-drafts/${this.chat}.json`; }
   loadDraft(cx) {
     if (this.peekMode) return;
     this.draftSaved = null; // пока черновик не прочитан, не перезаписывать его пустым полем
@@ -2447,7 +2503,7 @@ export default class HerdrChat extends View {
     const keyName = (a, plain) => { const k = keyHint(a); return k === "↩" ? plain : k; };
     const sendKey = keyName("steer", "Enter");
     const followKey = keyName("followUp", null);
-    const hintText = this.flashText?.text ?? (s.dialog ? (s.dialog.method === "permission" ? "Answer above · Esc denies" : "Answer above · Esc cancels") : working
+    const hintText = (this.switchingClaude ? "Переключаю аккаунт Claude…" : this.flashText?.text) ?? (s.dialog ? (s.dialog.method === "permission" ? "Answer above · Esc denies" : "Answer above · Esc cancels") : working
       ? [sendKey && `${sendKey} ${s.capabilities?.steer === false ? "queues" : "steers"}`, followKey && `${followKey} after this run`, "Esc stops"].filter(Boolean).join(" · ")
       : this.composer.focused && !this.composer.value ? [sendKey && `${sendKey} sends`, "Shift+Enter new line", "/ commands", "@ files", this.peekMode && "Esc closes"].filter(Boolean).join(" · ") : null);
     const composer = Popup.new("composer-anchor", this.composer.view(t, { ...c, working, footer, action: (a, cx) => this.action(a, cx), drop: (p, cx) => this.drop(p, cx) }))
