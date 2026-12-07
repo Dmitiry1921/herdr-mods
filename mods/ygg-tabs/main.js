@@ -105,7 +105,7 @@ export default class Tabs extends View {
     // Занят — только если агент работает или ждёт ответа на вопрос. Упавший с ошибкой (кончился лимит: «You've hit your
     // weekly limit») вкладка тоже показывает как «ждёт», и кнопка гасла именно тогда, когда надо уйти в чат и сменить
     // аккаунт (пользователь, 07.12.2026). Состояние берём у самого терминала.
-    const st = term.status?.state ?? cur.status;
+    const st = (typeof term.status === "string" ? term.status : term.status?.state) ?? cur.status; // terminals(): status — слово
     return { kind, id, cwd: term.cwd, file: this.hist[id], busy: st === "working" || st === "blocked" };
   }
 
