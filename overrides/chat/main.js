@@ -294,7 +294,8 @@ export default class HerdrChat extends View {
     if (me.name !== paneName && (!me.name || me.name === this.paneName)) { this.paneName = paneName; run("pane.rename", { pane: me.pane, name: paneName }); }
     const tab = spaces().flatMap((sp) => sp.tabs).find((t) => t.id === me.tab);
     if (!tab || tab.name === name) return;
-    const ours = PROVIDERS.includes(tab.name) || tab.name === this.tabName || !tab.named; // the launcher names it after the agent
+    // ygg: и номер вкладки («6» — так её назвал тот, кто открыл чат, например Yggdrasil) — не имя, данное человеком
+    const ours = PROVIDERS.includes(tab.name) || tab.name === this.tabName || !tab.named || /^\d+$/.test(tab.name ?? ""); // the launcher names it after the agent
     if (!ours) return;
     const short = name.length > 32 ? name.slice(0, 31).trimEnd() + "…" : name;
     if (tab.name === short) return;

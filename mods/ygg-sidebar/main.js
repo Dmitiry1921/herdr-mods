@@ -830,6 +830,9 @@ export default class YggSidebar extends View {
   // полосе (ygg-tabs label): сессии, поднятые Yggdrasil терминалом, иначе звались номером вкладки «6» (пользователь,
   // 07.12.2026). Без значка статуса; путь, адрес терминала и имя программы — не название.
   liveTitle(tab) {
+    // чат: его панель зовётся по сессии (чат сам ставит pane.rename — название сессии)
+    const chatPane = (this.memo?.ps ?? []).find((p) => p.tab === tab.id && p.mod === "chat" && p.name);
+    if (chatPane) return chatPane.name;
     const term = (this.memo?.tabTerms?.get(tab.id) ?? []).find((x) => x.state === "live" && x.labels?.["herdr-chat.role"] !== "host");
     const raw = String(term?.title ?? "");
     const live = raw.replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
