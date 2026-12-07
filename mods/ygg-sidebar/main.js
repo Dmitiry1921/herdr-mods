@@ -990,6 +990,44 @@ export default class YggSidebar extends View {
 
   // Свёрнутая панель: кнопка «развернуть», затем значки проектов по группам с точкой статуса.
   // Клик по проекту — его самая важная сессия (ждёт, работает, готово, иначе первая).
+  // Сессии, которые ждут тебя (вопрос, разрешение, диалог агента): семантика Yggdrasil — жёлтая точка (#e5b45b, как у
+  // Claude), при появлении новой — три пульса, потом стоит спокойно (extension/content.css .jcb-attn-input, motion.css jcb-ring).
+  waiting(sp) {
+    const out = [];
+    for (const u of sp ?? []) for (const x of u.items ?? []) if (x.info?.status === "blocked") out.push(x);
+    const ids = out.map((x) => x.tab.id);
+    if (ids.some((id) => !(this.attnSeen ??= new Set()).has(id))) this.attnPing = Date.now();
+    this.attnSeen = new Set(ids);
+    return out;
+  }
+
+  // Клик — следующая ждущая сессия по кругу.
+  openWaiting(list) {
+    if (!list.length) return;
+    this.attnIdx = ((this.attnIdx ?? -1) + 1) % list.length;
+    const x = list[this.attnIdx];
+    this.open(x.s, x.tab, x.info);
+  }
+
+  attnDot(size = 8) {
+    const dot = div().size(size).flex_none().rounded(size / 2).bg(C.blocked);
+    return Date.now() - (this.attnPing ?? 0) < 3600 ? dot.loop("opacity", { from: 0.35, to: 1, period: 1200 }) : dot;
+  }
+
+  // Строка над проектами: «Ждёт тебя: …» — сразу видно, где нужно твоё действие; клик — туда.
+  attnBar(list, t) {
+    if (!list.length) return null;
+    const name = (x) => `${this.cfg.projects?.[x.s.name]?.alias ?? x.s.name} · ${this.tabName(x.tab, x.info)}`;
+    const label = list.length === 1 ? `Ждёт тебя: ${name(list[0])}` : `Ждут тебя: ${list.length} — ${name(list[0])}`;
+    return h_flex().id("attn-bar").mx(8).mt(6).h(30).px(10).gap(8).flex_none().items_center().rounded(8).cursor_pointer()
+      .bg(`${C.blocked}1f`).border_1().border_color(`${C.blocked}59`).hover((st) => st.bg(`${C.blocked}33`))
+      .tooltip(`Ждут твоего действия:\n${list.map(name).join("\n")}\nКлик — открыть${list.length > 1 ? " следующую" : ""}`)
+      .on_click(() => this.openWaiting(list))
+      .child(this.attnDot())
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(label))
+      .when(list.length > 1, (el) => el.child(div().flex_none().text_size(11).text_color(t.muted).child(`${list.length}`)));
+  }
+
   rail(sections, tabTerms, ps, kids, t) {
     // Встроенный workspace-chrome сворачивает в 76 под светофор macOS; рельсу хватает 52 (ячейка 36 + поля),
     // светофор ygg-tabs обходит отступом слева.
@@ -1016,6 +1054,9 @@ export default class YggSidebar extends View {
         .child(svg(`${ICONS}/sidebar.svg`).size(15).text_color(t.muted)))
       .child(cell("rail-new-project").tooltip("Новый проект").on_click(newProject)
         .child(svg(`${ICONS}/folder-input.svg`).size(16).text_color(t.muted)))
+      .when(this.waitingNow?.length > 0, (el) => el.child(cell("rail-attn").bg(`${C.blocked}1f`)
+        .tooltip(`Ждут твоего действия: ${this.waitingNow.length}. Клик — открыть следующую`).on_click(() => this.openWaiting(this.waitingNow))
+        .child(h_flex().gap(4).items_center().child(this.attnDot(7)).child(div().text_size(11).text_color(t.foreground).child(String(this.waitingNow.length))))))
       .child(thin("ygg-rail", v_flex().id("ygg-rail").w_full().items_center().gap(2).py(6).children(icons), true));
   }
 
@@ -1063,6 +1104,7 @@ export default class YggSidebar extends View {
       return info.cwd;
     } });
     for (const u of sp) for (const i of u.items) i.info = infoOf.get(i.tab.id);
+    if (!this.menu && !this.smenu && !this.popup) this.waitingNow = this.waiting(sp);
     if (!this.menu && !this.smenu && !this.popup) this.sweep(sp);
     // Проекты без открытых пространств — для окна новой сессии (ygg-new), только когда их состав поменялся.
     if (!this.menu && !this.smenu && !this.popup) {
@@ -1144,6 +1186,7 @@ export default class YggSidebar extends View {
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       // Ни одного заголовка (проектов ещё нет) — кнопке негде встать, она отдельной строкой.
       .when(!pinnedSorted.length && !sections.length, (el) => el.child(h_flex().px(8).pt(6).justify_end().flex_none().child(addProject)))
+      .when(Boolean(this.waitingNow?.length), (el) => el.child(this.attnBar(this.waitingNow, t)))
       .child(thin("ygg-list", v_flex().id("ygg-list").w_full().px(8).pb(14)
         .on_mouse_up("left", (_e, cx) => { if (this.drag) { this.drag = null; this.over = null; cx.notify(); } })
         .when(pinnedSorted.length > 0, (el) => el.child(header("Закреплённое"))
