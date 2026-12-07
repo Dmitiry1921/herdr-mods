@@ -281,11 +281,12 @@ export default class YggSidebar extends View {
     const row = h_flex().id(`ext-${e.id}`).relative().h(ROW).px(6).gap(8).items_center().rounded(6).cursor_pointer()
       .hover((st) => st.bg(t.hover))
       .on_click((_e, cx) => { this.openExternal(sp, e); cx.notify(); })
-      .when(!remote && e.kind === "claude" && this.claudeProfiles.length > 1, (el) => el.on_mouse_down("right", (event) =>
-        openOverlay({ mod: "ygg-sidebar", kind: "popup", width: 295, height: Math.min(280, 54 + this.claudeProfiles.length * 30),
+      // Меню есть у любой такой сессии (раньше — только у Claude при нескольких аккаунтах, и в нём был лишь выбор аккаунта).
+      .on_mouse_down("right", (event) =>
+        openOverlay({ mod: "ygg-sidebar", kind: "popup", width: 280, height: this.extMenuHeight(e, remote),
           at: { x: event.position?.x ?? 40, y: event.position?.y ?? 80 }, props: { smenu: {
-            external: e, project: { id: sp.id, name: sp.name, folder: sp.folder, absent: sp.absent },
-          } } })))
+            external: e, project: { id: sp.id, name: sp.name, folder: sp.folder, absent: sp.absent, machine: sp.machine ?? null },
+          } } }))
       .child(this.withGlobe(div().flex_none().opacity(0.55).child(this.agentIcon(e.kind, t)), remote ? sp.machine : null, t))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(label(e.title, e.kind)))
       .when(Boolean(profile), (el) => el.child(div().max_w(64).truncate().text_size(10).text_color(t.dim).child(profile.name)))
@@ -476,14 +477,64 @@ export default class YggSidebar extends View {
     await this.openChat(to, name || "Сессия", "claude", cwd, r.path);
   }
 
+  // Высота меню сессии вне Herdr: пункты по 28, разделители по 9, поля 12.
+  extMenuHeight(e, remote) {
+    const accounts = !remote && e.kind === "claude" && this.claudeProfiles.length > 1;
+    const menu = 12 + 28 + (accounts ? 28 : 0) + 9 + 28 * 2 + 9 + 28;
+    return accounts ? Math.max(menu, Math.min(280, 54 + this.claudeProfiles.length * 30)) : menu; // и список аккаунтов влезает
+  }
+
+  // Запись в архив панели: сессия уходит из списка, вернуть её можно из меню проекта.
+  async toArchive(entry) {
+    const raw = await readTextFile(ARCHIVE()).catch(() => null);
+    const list = JSON.parse(raw ?? "[]");
+    list.unshift({ ...entry, at: Date.now() });
+    await writeTextFile(ARCHIVE(), `${JSON.stringify(list, null, 2)}\n`, raw ?? null);
+  }
+
+  // Меню сессии, начатой вне Herdr и не открытой здесь: открыть, аккаунт, скопировать, архивировать.
+  externalMenu(root, t) {
+    const { external: e, project } = this.smenu;
+    const remote = Boolean(project.machine);
+    const source = profileForSession(appHome(), e.file);
+    const transfer = () => this.claudeTransfer(root, source, (p) => this.transferClaude(p, e.file ?? e.id, e.cwd, project, e.title),
+      (cx) => { this.view = null; cx.notify(); }, t);
+    if (this.view === "claude-profile") return transfer();
+    const close = () => closeOverlay(props().overlay);
+    const done = (fn) => async (cx) => { try { await fn(cx); } finally { close(); } };
+    const item = (id, icon, text, tip, act, on = true, why = "", right = null) => h_flex().id(id).h(28).px(8).gap(8).items_center().rounded(6)
+      .text_color(on ? t.foreground : t.dim).tooltip(on ? tip : `Недоступно: ${why}`)
+      .when(on, (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => act(cx)))
+      .child(svg(`${ICONS}/${icon}.svg`).size(14).flex_none().text_color(on ? t.muted : t.dim))
+      .child(div().flex_1().min_w(0).truncate().child(text))
+      .when(Boolean(right), (el) => el.child(right));
+    const line = () => div().h(1).my(4).bg(t.border);
+    const bare = String(e.id ?? "");
+    return root
+      .child(item("open", "chat", "Открыть", e.busy && e.kind === "claude" ? "Открыта в приложении Claude: здесь откроется копия. Клик — открыть" : "Клик — открыть чатом здесь",
+        done(() => this.openExternal(project, e))))
+      .when(!remote && e.kind === "claude" && this.claudeProfiles.length > 1, (el) => el.child(
+        item("claude-profile", "users", "Продолжить под аккаунтом", "Выбрать аккаунт для копии переписки",
+          (cx) => { this.view = "claude-profile"; cx.notify(); }, true, "", svg(`${ICONS}/chevron-right.svg`).size(12).text_color(t.dim))))
+      .child(line())
+      .child(item("copy-cmd", "terminal", "Скопировать команду продолжения", "Команда, которая откроет эту сессию в терминале. Клик — скопировать", done(() => {
+        const env = source ? `env ${claudeEnvArgs(appHome(), source).map(shellQuote).join(" ")} ` : "";
+        copy(`cd ${shellQuote(e.cwd)} && ${e.kind === "codex" ? `codex resume ${bare}` : `${env}claude --resume ${bare}`}`);
+      }), Boolean(bare && e.cwd), "у сессии нет id или папки"))
+      .child(item("copy-dir", "copy", "Скопировать путь к папке", `${e.cwd}. Клик — скопировать`, done(() => copy(e.cwd)), Boolean(e.cwd), "папка неизвестна"))
+      .child(line())
+      .child(item("archive", "archive", "Архивировать", "Сессия уходит из панели, вернуть её можно из меню проекта (правый клик). Клик — архивировать", done(async () => {
+        // Codex — по id: файл после архива переезжает в archived_sessions, и старый путь «вернуть» уже не найдёт.
+        const session = e.kind === "codex" ? e.id : e.file ?? e.id;
+        if (e.kind === "codex") await ops("archive", "codex", session);
+        await this.toArchive({ name: e.title ?? null, kind: e.kind, session, cwd: e.cwd, space: project.name, machine: null });
+      }), !remote, "она на сервере: вернуть из архива её пока нельзя"));
+  }
+
   // Меню сессии (правый клик): переименовать, закрепить, форк, перенести, скопировать, архивировать.
   sessionMenu(rows, tabTerms, ps, kids, t) {
     const root = v_flex().w_full().bg(t.popover ?? t.chrome).p(6).text_size(13).text_color(t.foreground);
-    if (this.smenu.external) {
-      const { external: e, project } = this.smenu;
-      return this.claudeTransfer(root, profileForSession(appHome(), e.file),
-        (p) => this.transferClaude(p, e.file ?? e.id, e.cwd, project, e.title), null, t);
-    }
+    if (this.smenu.external) return this.externalMenu(root, t);
     const { tab: tabId, space: spaceId } = this.smenu;
     const s = spaces().find((x) => x.id === spaceId);
     const tab = s?.tabs?.find((x) => x.id === tabId);
@@ -586,10 +637,7 @@ export default class YggSidebar extends View {
         : item("archive", "archive", "Архивировать", "Сессия уходит из панели, вернуть её можно из меню проекта (правый клик). Клик — архивировать", done(async () => {
         const id = await this.sessionOf(info);
         if (info.kind === "codex" && local && id) await ops("archive", "codex", id);
-        const raw = await readTextFile(ARCHIVE()).catch(() => null);
-        const list = JSON.parse(raw ?? "[]");
-        list.unshift({ name: tab.name ?? null, kind: info.kind, session: id, cwd, space: s.name, machine: s.machine ?? null, at: Date.now() });
-        await writeTextFile(ARCHIVE(), `${JSON.stringify(list, null, 2)}\n`, raw ?? null);
+        await this.toArchive({ name: tab.name ?? null, kind: info.kind, session: id, cwd, space: s.name, machine: s.machine ?? null });
         run("tab.close", { id: tab.id, confirmed: true });
       })));
   }
