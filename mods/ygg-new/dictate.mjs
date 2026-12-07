@@ -22,6 +22,13 @@ const put = (ext, s) => { fs.writeFileSync(`${base}.${ext}.tmp`, s); fs.renameSy
 // Файлы — под ~/.config/herdr-app/data/dictate: моды Herdr читают только в домашней папке и пишут только туда.
 fs.mkdirSync(base.slice(0, base.lastIndexOf("/")), { recursive: true });
 for (const e of ["pcm", "txt", "stop", "done", "err", "lvl", "srv"]) fs.rmSync(`${base}.${e}`, { force: true });
+// Записи прошлых диктовок, которые не дописываются дольше 5 минут: их скрипт умер, не убрав за собой
+// (так копились .pcm на 14 и 24 часа звука). Идущая запись обновляется каждые 80 мс и под это не попадает.
+const DIR = base.slice(0, base.lastIndexOf("/"));
+for (const f of fs.readdirSync(DIR)) {
+  if (!f.endsWith(".pcm")) continue;
+  try { if (Date.now() - fs.statSync(`${DIR}/${f}`).mtimeMs > 5 * 60000) fs.rmSync(`${DIR}/${f}`, { force: true }); } catch {}
+}
 
 // Вывод сервера — в <base>.srv: без него не разобрать, почему сервер не поднялся. Упавший сервер (порт занят)
 // поднимается заново на другом порту.
@@ -40,7 +47,10 @@ startServer();
 // Звук старта — до микрофона, чтобы не попал в запись.
 const ding = (name) => new Promise((r) => { const p = spawn("afplay", ["-v", "0.5", `/System/Library/Sounds/${name}.aiff`], { stdio: "ignore" }); p.on("exit", r); p.on("error", r); });
 if (!process.env.DICTATE_FILE) await ding("Tink");
-const mic = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", ...(process.env.DICTATE_FILE ? ["-re", "-i", process.env.DICTATE_FILE] : ["-f", "avfoundation", "-i", ":default"]), "-ac", "1", "-ar", String(RATE), "-f", "s16le", "-flush_packets", "1", "-y", `${base}.pcm`], { env, stdio: ["ignore", "ignore", "pipe"] });
+// -t: ffmpeg сам останавливается через 15 минут, даже если скрипт убили и он остался сиротой. Раньше такой ffmpeg
+// писал микрофон сутками.
+const LIMIT = 15 * 60;
+const mic = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", ...(process.env.DICTATE_FILE ? ["-re", "-i", process.env.DICTATE_FILE] : ["-f", "avfoundation", "-i", ":default"]), "-ac", "1", "-ar", String(RATE), "-f", "s16le", "-flush_packets", "1", "-t", String(LIMIT), "-y", `${base}.pcm`], { env, stdio: ["ignore", "ignore", "pipe"] });
 let micErr = "";
 mic.stderr.on("data", (d) => { micErr += d; });
 const micDone = new Promise((r) => mic.on("exit", r));
@@ -55,7 +65,14 @@ const end = async (err) => {
   put("done", "1");
   process.exit(0);
 };
-setTimeout(() => void end("Запись дольше 15 минут"), 15 * 60000).unref();
+setTimeout(() => void end("Запись дольше 15 минут"), LIMIT * 1000).unref();
+// Скрипт остановили сигналом (Herdr закрылся, таймаут exec): микрофон и сервер не должны его пережить.
+for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => {
+  try { mic.kill("SIGKILL"); } catch {}
+  try { server.kill("SIGKILL"); } catch {}
+  fs.rmSync(`${base}.pcm`, { force: true });
+  process.exit(1);
+});
 
 function wav(pcm) {
   const h = Buffer.alloc(44);
