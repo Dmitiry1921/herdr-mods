@@ -186,7 +186,9 @@ function user(it, c) {
     .child(v_flex().max_w(Math.round(c.colW * 0.85)).gap(8).items_end()
       .when(Boolean(it.imagePaths?.length) || app.files.length > 0, (e) => e.child(h_flex().gap(8).flex_wrap().justify_end()
         .children([images(it.imagePaths, it.imageSizes, it.id, c), ...app.files.map((p, j) => fileCard(`file-${it.id}-${j}`, p, c))].filter(Boolean))))
-      .when(Boolean(text) || Boolean(skill) || tags.length > 0, (e) => e.child(v_flex().gap(6).px(b.x).py(b.y).rounded(b.r).bg(t.selected ?? t.raised).border_1().border_color(t.border)
+      // ygg: свой предел ширины и у самого пузыря: колонка выше сжимается по содержимому, и длинная строка без переносов
+      // (первое сообщение сессии, переведённой из терминала в чат) растягивала пузырь шире окна и уезжала влево за край.
+      .when(Boolean(text) || Boolean(skill) || tags.length > 0, (e) => e.child(v_flex().max_w(Math.round(c.colW * 0.85)).min_w(0).gap(6).px(b.x).py(b.y).rounded(b.r).bg(t.selected ?? t.raised).border_1().border_color(t.border)
         .when(tags.length > 0, (x) => x.child(h_flex().gap(8).text_size(11).text_color(t.dim).children(tags)))
         .children(content))));
 }
