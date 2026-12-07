@@ -285,6 +285,10 @@ export default class HerdrChat extends View {
     const me = this.myPane();
     const name = this.displayName();
     if (!me || name === "New chat") return;
+    // ygg: и панель зовётся по сессии — её шапка (мод pane) показывает это имя, в сплите видно, где какая сессия.
+    // Имя, данное панели руками, не трогаем.
+    const paneName = name.length > 80 ? name.slice(0, 79).trimEnd() + "…" : name;
+    if (me.name !== paneName && (!me.name || me.name === this.paneName)) { this.paneName = paneName; run("pane.rename", { pane: me.pane, name: paneName }); }
     const tab = spaces().flatMap((sp) => sp.tabs).find((t) => t.id === me.tab);
     if (!tab || tab.name === name) return;
     const ours = PROVIDERS.includes(tab.name) || tab.name === this.tabName || !tab.named; // the launcher names it after the agent
