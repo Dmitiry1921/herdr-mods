@@ -296,7 +296,7 @@ export class Links {
           .when(Boolean(main) || !gh[0], (g) => g.child(cap(String(gh.length + issues.length)))))))
       // стрелка — кнопка у правого края, как в Claude: рамка под мышью, нажатая — подсвечена
       .when(hasMore, (e) => e.child(div().id("links-toggle").flex_none().w(34).h(28).flex().items_center().justify_center().rounded(8)
-        .border_1().border_color(this.open ? alpha(LINK, 0.55) : "transparent").text_color(this.open ? t.foreground : t.muted).cursor_pointer()
+        .border_1().border_color(this.open ? alpha(LINK, 0.55) : "#00000000").text_color(this.open ? t.foreground : t.muted).cursor_pointer()
         .hover((s) => s.border_color(alpha(t.foreground, 0.25)).text_color(t.foreground))
         .tooltip(this.open ? "Свернуть" : "Подробнее: задачи, PR, тесты, Loop, Kibana")
         .on_click((_e, cx) => { this.open = !this.open; cx.notify(); })
