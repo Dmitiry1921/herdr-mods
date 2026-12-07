@@ -42,3 +42,19 @@ export function claudeEnvArgs(app, id) {
 export function claudeSubscriptionActive(auth) {
   return auth?.loggedIn === true && auth.authMethod === "claude.ai" && auth.apiProvider === "firstParty";
 }
+
+// Аккаунт новой сессии Claude: свой у проекта → у его группы → общий по умолчанию → основной (пользователь, 07.12.2026:
+// «кончились лимиты на рабочей подписке, а сессия поднимается на OTT»). Хранится в projects.json боковой панели:
+// projects[имя].claudeAccount, groupAccounts[группа], claudeDefault. Основной аккаунт (id "") пишется как "@primary":
+// пустая строка там значит «не задано».
+const PRIMARY_KEY = "@primary";
+export const accountKey = (id) => (id === "" ? PRIMARY_KEY : id);
+export const accountId = (key) => (key === PRIMARY_KEY ? "" : key);
+export function accountFor(cfg, profiles, names = [], group = null) {
+  const valid = (k) => typeof k === "string" && k !== "" && profiles.some((p) => p.id === accountId(k));
+  for (const n of names) { const k = cfg?.projects?.[n]?.claudeAccount; if (valid(k)) return { id: accountId(k), from: "project" }; }
+  const g = group ?? names.map((n) => cfg?.projects?.[n]?.group).find(Boolean) ?? null;
+  if (g && valid(cfg?.groupAccounts?.[g])) return { id: accountId(cfg.groupAccounts[g]), from: "group", group: g };
+  if (valid(cfg?.claudeDefault)) return { id: accountId(cfg.claudeDefault), from: "default" };
+  return { id: "", from: "primary" };
+}

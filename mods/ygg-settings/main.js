@@ -6,7 +6,7 @@ import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import { spaces, theme, home, appHome, readTextFile, writeTextFile, props, closeOverlay, run, updates, hc, terminals, setShared, exec, checking } from "herdr";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
-import { PRIMARY, PROFILES_KEY, claudeEnvArgs, claudeSubscriptionActive, parseProfiles, profilesFile } from "./claude-profiles.mjs";
+import { PRIMARY, PROFILES_KEY, accountFor, accountId, accountKey, claudeEnvArgs, claudeSubscriptionActive, parseProfiles, profilesFile } from "./claude-profiles.mjs";
 
 // Прокрутка с тонким полупрозрачным ползунком (2 px). Ширину встроенной полосы gpui задать не даёт, а смещение не отдаёт,
 // поэтому прокрутка своя, как в ленте чата: колесо и трекпад двигают содержимое, ползунок рисуется по тем же числам.
@@ -305,12 +305,26 @@ export default class Settings extends View {
       .border_color(on ? t.foreground : t.border).text_size(12).text_color(on ? t.foreground : t.muted)
       .hover((s) => s.bg(t.hover)).when(Boolean(tip), (el) => el.tooltip(tip)).on_click((_e, cx) => act(cx)).child(text);
     const accountInput = (state) => Input.new(state).w_full().h(30).px(8).rounded(6).border_1().border_color(t.input ?? t.border).bg(t.background);
+    // Аккаунт Claude новой сессии: по умолчанию (звезда у аккаунта), у группы (чип в заголовке), у проекта (чип в строке).
+    // Клик по чипу — следующий аккаунт по кругу, после последнего — «как выше» (снять своё).
+    const many = this.claudeProfiles.length > 1;
+    const nameOf = (id) => this.claudeProfiles.find((x) => x.id === id)?.name ?? "?";
+    const nextKey = (key) => {
+      const order = [undefined, ...this.claudeProfiles.map((x) => accountKey(x.id))];
+      return order[(order.indexOf(key) + 1) % order.length];
+    };
+    const FROM = { project: "свой у проекта", group: "от группы", default: "по умолчанию", primary: "основной" };
+    const defKey = this.cfg.claudeDefault ?? accountKey("");
     const accountRow = (p) => {
       const auth = this.claudeAuth.get(p.id);
+      const isDef = defKey === accountKey(p.id);
       const status = auth === true ? "Вход выполнен" : auth === false ? "Требуется вход" : auth === null ? "Статус недоступен" : "Проверяю вход…";
       const editing = this.claudeEditing === p.id;
       return h_flex().id(`claude-profile-${p.id}`).h(38).px(8).gap(8).items_center()
         .child(image(`${ICONS}/claude.svg`).size(14).flex_none())
+        .when(many, (el) => el.child(btn(`claude-def-${p.id}`, div().text_color(isDef ? "#f5cd47" : t.dim).child(isDef ? "★" : "☆"),
+          isDef ? "Аккаунт по умолчанию: с ним стартуют сессии проектов без своего аккаунта" : "Клик — сделать аккаунтом по умолчанию для новых сессий",
+          (cx) => this.save((c) => { c.claudeDefault = accountKey(p.id); }, cx), false, 22)))
         .child(div().flex_1().min_w(0).child(editing ? accountInput(this.claudeRename) : div().truncate().tooltip(p.name).child(p.name)))
         .child(h_flex().w(120).flex_none().justify_end().items_center()
           .child(p.id && auth === false
@@ -346,6 +360,13 @@ export default class Settings extends View {
           : h_flex().id(`n-${title}`).flex_1().min_w(0).gap(6).items_center().cursor_pointer()
             .on_click((_e, cx) => this.edit(title, title, cx))
             .child(div().min_w(0).truncate().text_color(t.foreground).child(title)))
+        .when(many, (el) => {
+          const key = keys.map((k) => this.cfg.projects?.[k]?.claudeAccount).find(Boolean);
+          const eff = accountFor(this.cfg, this.claudeProfiles, keys);
+          return el.child(chip(`ca-${title}`, key ? nameOf(accountId(key)) : nameOf(eff.id),
+            `Аккаунт Claude новых сессий проекта: ${nameOf(eff.id)} (${FROM[eff.from]}${eff.group ? ` «${eff.group}»` : ""}). Клик — свой для проекта, по кругу; после последнего — снова как выше`,
+            (cx) => this.setProject(keys, { claudeAccount: nextKey(key) ?? null }, cx), Boolean(key)));
+        })
         .child(btn(`g-${title}`, icon("folder-input", 14, open === "group" ? t.foreground : t.muted), "Группа", toggle("group"), open === "group"))
         .child(stepper(`v-${title}`, vis, defVisible, "Сколько сессий видно в свёрнутом проекте",
           (n, cx) => this.setProject(keys, { visible: n === defVisible ? null : n }, cx)));
@@ -367,6 +388,12 @@ export default class Settings extends View {
     const header = (g, n) => h_flex().id(`h-${g}`).h(28).px(8).pt(8).gap(4).items_center()
       .child(div().text_size(11).text_color(t.dim).child(g.toUpperCase()))
       .child(div().flex_1())
+      .when(many && g !== NO_GROUP, (el) => {
+        const key = this.cfg.groupAccounts?.[g];
+        return el.child(chip(`ga-${g}`, key ? `Claude: ${nameOf(accountId(key))}` : "Claude: по умолчанию",
+          `Аккаунт Claude новых сессий проектов группы «${g}», если у проекта нет своего. Клик — следующий`,
+          (cx) => this.save((c) => { const k = nextKey(key); c.groupAccounts = { ...(c.groupAccounts ?? {}) }; if (k) c.groupAccounts[g] = k; else delete c.groupAccounts[g]; }, cx), Boolean(key)));
+      })
       .when(g !== NO_GROUP, (el) => el.child(btn(`grp-x-${g}`, svg("mods/pane/close.svg").size(10).text_color(t.dim),
         "Убрать группу", (cx) => this.save((c) => {
           c.groups = c.groups.filter((x) => x !== g);

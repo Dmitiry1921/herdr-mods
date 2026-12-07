@@ -7,7 +7,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Popover } from "gpui-base";
 import { spaces, machines, run, exec, theme, appHome, props, openOverlay, closeOverlay, shared, readTextFile } from "herdr";
-import { PRIMARY, parseProfiles, profilesFile } from "./claude-profiles.mjs";
+import { PRIMARY, accountFor, parseProfiles, profilesFile } from "./claude-profiles.mjs";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
 
@@ -113,8 +113,15 @@ export default class YggNew extends View {
         this.model = Math.max(0, models.findIndex((m) => m.id === last.models?.[this.agent]));
         this.lastModels = last.models ?? {};
       } catch { this.lastModels = {}; }
+      this.applyAccount();
       cx.notify();
     });
+  }
+
+  // Аккаунт Claude по проекту: свой у проекта → у группы → по умолчанию (настройки). Выбранный здесь руками не трогаем.
+  applyAccount() {
+    if (this.profileTouched) return;
+    this.claudeProfile = accountFor(this.cfg, this.claudeProfiles, this.spaces().map((s) => s.name)).id;
   }
 
   models() { return this.agent === "claude" ? CLAUDE_MODELS : this.agent === "deepseek" ? DEEPSEEK_MODELS : this.codexModels; }
@@ -140,6 +147,7 @@ export default class YggNew extends View {
       : project.ss;
     this.cur = { title: project.title, icon: project.icon, color: project.color };
     this.error = null;
+    this.applyAccount();
   }
 
   newProject(machine) {
@@ -426,7 +434,7 @@ export default class YggNew extends View {
         .when(!machine && this.agent === "claude", (el) => el.child(this.picker("claude-profile", null,
           this.claudeProfiles.find((p) => p.id === this.claudeProfile)?.name ?? PRIMARY.name, "Подписка Claude Code",
           this.claudeProfiles.map((p) => ({ key: p.id, name: p.name })), this.claudeProfile,
-          (it) => { this.claudeProfile = it.key; }, t, { width: 240 })))
+          (it) => { this.claudeProfile = it.key; this.profileTouched = true; }, t, { width: 240 })))
         .child(!this.isGit(sp)
           ? h_flex().id("worktree").h(30).px(10).gap(6).items_center().text_color(t.dim ?? t.muted)
             .tooltip("Папка проекта не git-репозиторий: worktree тут не завести, сессия идёт в папке проекта")
