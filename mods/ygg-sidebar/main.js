@@ -328,9 +328,24 @@ export default class YggSidebar extends View {
         if (!d) return;
         if (d.id === id) onClick(e, cx);
         else if (d.type === type && type === "p") this.dropProject(d.id, id, scope);
+        else if (d.type === type && type === "g") this.dropGroup(d.id, id);
         else if (d.type === type && d.scope === scope) { this.sorder[scope] = move(this.sorder[scope] ?? [], d.id, id); save("ygg.sorder", this.sorder); }
         cx.notify();
       });
+  }
+
+  // Порядок групп — перетаскиванием заголовка, как проекты (пользователь, 07.12.2026). Хранится порядком groups в
+  // projects.json (тем же, что в настройках); «Без группы» всегда последняя и в список не пишется.
+  dropGroup(from, to) {
+    const next = move(this.groupsShown ?? this.cfg.groups ?? [], from, to).filter((g) => g !== "Без группы");
+    this.cfg = { ...this.cfg, groups: next };
+    this.memo = null; // порядок групп — в посчитанном: пересчитать
+    (async () => {
+      const raw = await readTextFile(CONFIG());
+      const cfg = JSON.parse(raw ?? "{}");
+      cfg.groups = next;
+      await writeTextFile(CONFIG(), `${JSON.stringify(cfg, null, 2)}\n`, raw);
+    })().catch(() => {});
   }
 
   dropProject(from, to, group) {
@@ -1131,6 +1146,7 @@ export default class YggSidebar extends View {
       }), this.order, (r) => r.s.name);
       for (const r of rows) if (!groups.includes(r.group)) groups.push(r.group);
       // Закреплённые проекты — первыми в своей группе.
+      this.groupsShown = groups;
       sections = groups.map((g) => ({ g, list: rows.filter((r) => r.group === g)
         .sort((a, b) => Number(this.pins.has(`p:${b.s.name}`)) - Number(this.pins.has(`p:${a.s.name}`))) })).filter((x) => x.list.length);
       const pinned = [];
@@ -1184,9 +1200,11 @@ export default class YggSidebar extends View {
       const shut = this.groupsFolded().has(g);
       const lit = shut ? [...new Set(list.flatMap((r) => r.ss.flatMap((u) => u.items.map((i) => i.info.status)))
         .filter((x) => x === "working" || x === "blocked"))] : [];
-      return h_flex().id(`hdr-${g}`).h(26).px(8).pt(10).gap(4).flex_none().items_center().text_size(11).text_color(t.dim).cursor_pointer()
-        .hover((st) => st.text_color(t.muted))
-        .on_click((_e, cx) => { shut ? this.groupsFolded().delete(g) : this.groupsFolded().add(g); save("ygg.gfolded", [...this.gfolded]); cx.notify(); })
+      const fold = (_e, cx) => { shut ? this.groupsFolded().delete(g) : this.groupsFolded().add(g); save("ygg.gfolded", [...this.gfolded]); cx.notify(); };
+      const base = h_flex().id(`hdr-${g}`).relative().h(26).px(8).pt(10).gap(4).flex_none().items_center().text_size(11).text_color(t.dim).cursor_pointer()
+        .hover((st) => st.text_color(t.muted));
+      // настоящая группа перетаскивается (клик — свернуть), «Закреплённое» — нет
+      return (g === "Закреплённое" ? base.on_click(fold) : this.draggable(base, "g", g, "__groups", fold))
         .on_mouse_down("right", () => openOverlay({ mod: "ygg-settings", kind: "dialog", width: 640, height: 560 }))
         .child(g.toUpperCase())
         .child(svg(`${ICONS}/chevron-${shut ? "right" : "down"}.svg`).size(11).flex_none())
