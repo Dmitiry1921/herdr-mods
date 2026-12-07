@@ -102,7 +102,11 @@ export default class Tabs extends View {
         : 'ls "$HOME"/.codex/sessions/*/*/*/rollout-*-"$0".jsonl 2>/dev/null | head -1';
       exec("sh", ["-c", find, id]).then((r) => { this.hist[id] = r.stdout.trim() || null; }).catch(() => { this.hist[id] = null; });
     }
-    return { kind, id, cwd: term.cwd, file: this.hist[id], busy: cur.status === "working" || cur.status === "blocked" };
+    // Занят — только если агент работает или ждёт ответа на вопрос. Упавший с ошибкой (кончился лимит: «You've hit your
+    // weekly limit») вкладка тоже показывает как «ждёт», и кнопка гасла именно тогда, когда надо уйти в чат и сменить
+    // аккаунт (пользователь, 07.12.2026). Состояние берём у самого терминала.
+    const st = term.status?.state ?? cur.status;
+    return { kind, id, cwd: term.cwd, file: this.hist[id], busy: st === "working" || st === "blocked" };
   }
 
   chatButton(x, cur, space, t) {
