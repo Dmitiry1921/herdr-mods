@@ -6,12 +6,14 @@
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { appHome, exec } from "herdr";
-import { MOD, icon } from "./util.js";
+import { MOD, alpha, icon } from "./util.js";
 
 const RUN = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); exec "${n:-node}" "$0" "$@"';
 const script = (...args) => exec("sh", ["-c", RUN, `${appHome()}/mods/${MOD}/links.mjs`, ...args], { timeout: 10000 });
 // Тона значков мода Yggdrasil (look.ts TONE): средние, читаются и на светлой, и на тёмной теме
 const TONE = { ok: "#1a9463", warn: "#a87a06", bad: "#dc4136", plain: "#7d8798", link: "#3a7aea" };
+// Текст ссылок и статуса «в работе» — светлее значков: так их рисует Claude на тёмной теме (подчёркнутые, #7aa7ef)
+const LINK = "#7aa7ef";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const EVERY = 30000;
 const MAX = 3;
@@ -31,8 +33,8 @@ function lozenge(task, t) {
   const text = (task.status || "—").toUpperCase();
   const color = task.done || task.statusColor === "done" ? TONE.ok
     : task.statusColor === "new" || (task.statusColor !== "indeterminate" && /^(open|to do|backlog|new|reopened|wait for)/i.test(task.status ?? "")) ? t.muted
-      : TONE.link;
-  return div().flex_none().text_size(11).font_bold().text_color(color).child(text);
+      : LINK;
+  return div().flex_none().text_size(12).font_bold().text_color(color).child(text);
 }
 
 // сигналы PR (бот, ветка от целевой, сборка): значок, тон, подсказка, короткая подпись только для того, что надо делать
@@ -188,15 +190,16 @@ export class Links {
     if (!tasks.length && !threads.length && !gh.length && !issues.length) return null;
     const now = Date.now();
     let n = 0; // id элементов с подсказкой: уникальные в пределах плашки
-    const dot = () => div().flex_none().text_color(t.dim).child("·");
-    const cap = (text, color = t.dim) => div().flex_none().text_size(11.5).text_color(color).child(text);
-    const capFill = (text) => div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(text);
-    const link = (url, label, color = TONE.link) => div().id(`ln-${n++}`).flex_none().text_color(color).cursor_pointer().hover((s) => s.underline())
-      .on_click((_e, _cx) => openUrl(url)).child(label);
+    const dot = () => div().flex_none().px(2).text_color(t.dim).child("·");
+    const cap = (text, color = t.dim) => div().flex_none().text_size(12).text_color(color).child(text);
+    const capFill = (text) => div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(text);
+    // ссылка как в Claude: светло-синяя и подчёркнутая; под мышью ярче
+    const link = (url, label, color = LINK) => div().id(`ln-${n++}`).flex_none().text_color(color).underline().cursor_pointer()
+      .hover((s) => s.text_color(t.foreground)).on_click((_e, _cx) => openUrl(url)).child(label);
     // значок с подсказкой «что это»; anim: spin — крутится (сборка, 1,4 с), breathe — дышит (идёт, создаётся, 1,6 с),
     // flask — колба идущего прогона, как на карточке доски: жидкость пульсирует, вся колба дышит. Анимации — свои у GPUI
     // (Herdr рисует нативно, SVG-анимацию <animate> из мода Claude он не исполняет): вращение, прозрачность, размер, место.
-    const mark = (name, tone, tip, size = 13, anim = null) => {
+    const mark = (name, tone, tip, size = 15, anim = null) => {
       const color = TONE[tone] ?? tone;
       let el = svg(`mods/${MOD}/icons/${name}.svg`).size(size).flex_none().text_color(color);
       if (anim === "spin") el = el.spin(1400);
@@ -212,10 +215,10 @@ export class Links {
     const img = (path, tip, size = 14, round = false) => (path
       ? div().id(`im-${n++}`).flex_none().when(Boolean(tip), (e) => e.tooltip(tip)).child(image(path).size(size).when(round, (e) => e.rounded(size / 2)))
       : null);
-    const loopMark = () => div().id(`loop-${n++}`).flex_none().tooltip("Loop").child(image(`mods/${MOD}/icons/loop.png`).size(13));
-    const group = () => h_flex().flex_none().gap(4).items_center();
-    const row = () => h_flex().w_full().min_w(0).gap(5).items_center();
-    const taskMarks = (x) => [img(x.typeImg, x.issueType || "задача"), x.priorityImg ? img(x.priorityImg, `приоритет ${x.priority ?? ""}`) : null].filter(Boolean);
+    const loopMark = () => div().id(`loop-${n++}`).flex_none().tooltip("Loop").child(image(`mods/${MOD}/icons/loop.png`).size(15));
+    const group = () => h_flex().flex_none().gap(6).items_center();
+    const row = () => h_flex().w_full().min_w(0).gap(8).items_center();
+    const taskMarks = (x) => [img(x.typeImg, x.issueType || "задача", 16), x.priorityImg ? img(x.priorityImg, `приоритет ${x.priority ?? ""}`, 16) : null].filter(Boolean);
 
     const main = tasks.find((x) => x.primary) ?? tasks[0];
     const others = [...tasks.filter((x) => x !== main), ...(w?.linked ?? [])];
@@ -250,9 +253,9 @@ export class Links {
     };
 
     // шапка: основная задача, затем значки состояния через «·», стрелка раскрытия всегда у правого края
-    const head = h_flex().w_full().min_w(0).gap(8).items_center()
-      .child(h_flex().flex_1().min_w(0).gap(5).items_center()
-        .when(Boolean(main), (e) => e.child(h_flex().flex_1().min_w(0).gap(5).items_center()
+    const head = h_flex().w_full().min_w(0).gap(10).items_center()
+      .child(h_flex().flex_1().min_w(0).gap(8).items_center()
+        .when(Boolean(main), (e) => e.child(h_flex().flex_1().min_w(0).gap(8).items_center()
           .children(main ? taskMarks(main) : [])
           .child(main ? link(main.url, main.key) : div())
           .child(main ? lozenge(main, t) : div())
@@ -262,23 +265,23 @@ export class Links {
         .when(prs.length > 0, (e) => e.child(group().when(Boolean(main), (g) => g.child(dot()))
           .child(mark("bitbucket", "link", `Pull requests: ${prs.length}`))
           .when(prs.length > 1, (g) => g.child(cap(String(prs.length), TONE[prTone])))
-          .when(Boolean(worstSig), (g) => g.child(mark(worstSig.icon, worstSig.tone, worstSig.text, 13, worstSig.spin ? "spin" : null)))))
+          .when(Boolean(worstSig), (g) => g.child(mark(worstSig.icon, worstSig.tone, worstSig.text, 15, worstSig.spin ? "spin" : null)))))
         .when(Boolean(runs[0]) || devRun, (e) => e.child(group().child(dot())
           .child(!runs[0] ? mark("flask-off", "warn", NOT_RUN)
             : devRun && staleRun(runs[0], prs, main?.key) ? mark("flask-off", "warn", `${STALE_RUN}\nпоследний: ${launchLine(runs[0], now)}`)
-              : mark("flask", launchTone(runs[0]), `Sandbox · автотесты ${launchLine(runs[0], now)}`, 13, launchTone(runs[0]) === "warn" ? "flask" : null))))
+              : mark("flask", launchTone(runs[0]), `Sandbox · автотесты ${launchLine(runs[0], now)}`, 15, launchTone(runs[0]) === "warn" ? "flask" : null))))
         .when(shared.length > 0, (e) => e.child(group().child(dot())
           .child(mark("users", "warn", `Стенд Jenkins нужен не только этой сессии\n${shared.map((x) => `${x.sandbox}: ещё «${x.title || x.sessionId}»`).join("\n")}`))
           .child(link(shared[0]?.openUrl, shared[0]?.sandbox ?? ""))))
         .when(!job && stands.length > 0, (e) => e.child(group().child(dot()).child(mark("bell", "plain", `Jenkins: сессия работала со стендами${standsLine}`))))
         .when(Boolean(job), (e) => e.child(group().child(dot())
-          .child(mark("bell", JK_TONE[job.state] ?? "plain", `Jenkins: джобы сессии\n${(w?.jenkins ?? []).map(jenkinsLine).join("\n")}${standsLine}`, 13, job.state === "running" ? "breathe" : null))
+          .child(mark("bell", JK_TONE[job.state] ?? "plain", `Jenkins: джобы сессии\n${(w?.jenkins ?? []).map(jenkinsLine).join("\n")}${standsLine}`, 15, job.state === "running" ? "breathe" : null))
           .child(link(job.url, job.number ? `#${job.number}` : job.name))))
         .when(Boolean(ctx), (e) => e.child(group().child(dot()).child(mark("brain", ctx.tone, ctx.tip))))
         .when(Boolean(stage), (e) => {
           const st = stageState(stage);
           return e.child(group().child(dot())
-            .child(mark("server", st.tone, `Стейдж ${(w?.stages ?? []).map((s) => stageLine(s)).join("\n")}`, 13, st.moving ? "breathe" : null))
+            .child(mark("server", st.tone, `Стейдж ${(w?.stages ?? []).map((s) => stageLine(s)).join("\n")}`, 15, st.moving ? "breathe" : null))
             .child(stage.status !== "gone" ? link(stage.url, stage.id) : cap(stage.id)));
         })
         .when(kibDead.length > 0, (e) => e.child(group().child(dot())
@@ -291,13 +294,16 @@ export class Links {
           .child(mark("github", t.muted, `GitHub (Ariadne): PR ${gh.length}, задач ${issues.length}`))
           .when(!main && Boolean(gh[0]), (g) => g.child(link(gh[0].url, `#${gh[0].n}`)).child(capFill(gh[0].title || gh[0].repo)))
           .when(Boolean(main) || !gh[0], (g) => g.child(cap(String(gh.length + issues.length)))))))
-      .when(hasMore, (e) => e.child(div().id("links-toggle").flex_none().px(4).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+      // стрелка — кнопка у правого края, как в Claude: рамка под мышью, нажатая — подсвечена
+      .when(hasMore, (e) => e.child(div().id("links-toggle").flex_none().w(34).h(28).flex().items_center().justify_center().rounded(8)
+        .border_1().border_color(this.open ? alpha(LINK, 0.55) : "transparent").text_color(this.open ? t.foreground : t.muted).cursor_pointer()
+        .hover((s) => s.border_color(alpha(t.foreground, 0.25)).text_color(t.foreground))
         .tooltip(this.open ? "Свернуть" : "Подробнее: задачи, PR, тесты, Loop, Kibana")
         .on_click((_e, cx) => { this.open = !this.open; cx.notify(); })
-        .child(icon(this.open ? "chevron-up" : "chevron-down", 13))));
+        .child(icon(this.open ? "chevron-up" : "chevron-down", 14))));
 
     // кнопки ожидания: знаки, подсвеченные при наведении, без рамок
-    const btn = (label, color, onClick) => div().id(`wb-${n++}`).flex_none().px(3).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(color)).on_click(onClick).child(label);
+    const btn = (label, color, onClick) => div().id(`wb-${n++}`).flex_none().px(4).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(color)).on_click(onClick).child(label);
     const waitRow = (x, isLead) => row()
       .child(waitMark(x))
       .when(isLead, (e) => e.child(cap(x.state === "paused" ? "Ответ на паузе" : "Жду ответа", TONE.link)))
@@ -322,12 +328,12 @@ export class Links {
       for (const x of prs.slice(0, MAX)) rows.push(row()
         .child(mark("git-pull-request", "link", "pull request"))
         .child(link(x.url, `${x.repo} #${x.id}`))
-        .children(prSignals(x).map((sig) => group().child(mark(sig.icon, sig.tone, sig.text, 13, sig.spin ? "spin" : null))
+        .children(prSignals(x).map((sig) => group().child(mark(sig.icon, sig.tone, sig.text, 15, sig.spin ? "spin" : null))
           .when(Boolean(sig.label), (g) => g.child(cap(sig.label, TONE[sig.tone])))))
         .child(div().flex_1()));
       rows.push(...more(prs.length));
       for (const r of runs.slice(0, MAX)) rows.push(row()
-        .child(mark("flask", launchTone(r), `Sandbox · автотесты ${launchLine(r, now)}`, 13, launchTone(r) === "warn" ? "flask" : null))
+        .child(mark("flask", launchTone(r), `Sandbox · автотесты ${launchLine(r, now)}`, 15, launchTone(r) === "warn" ? "flask" : null))
         .child(link(r.url, r.env))
         .when(Boolean(r.results), (e) => e.child(group()
           .child(cap(`✓ ${r.results.passed}`, TONE.ok))
@@ -346,7 +352,7 @@ export class Links {
       rows.push(...more(rest.length));
       if (kib.length) rows.push(row()
         .child(mark("scroll-text", kibDead.length ? "bad" : "plain", "Kibana: доступ агента к логам\nПроверка раз в 5 минут, при красном раз в минуту и сразу, когда сменилась кука"))
-        .children(kib.map((e) => group().child(mark("circle", KIBANA_TONE[e.state] ?? "plain", kibanaTip(e), 10)).child(link(e.host, e.env))))
+        .children(kib.map((e) => group().child(mark("circle", KIBANA_TONE[e.state] ?? "plain", kibanaTip(e), 12)).child(link(e.host, e.env))))
         .child(div().flex_1()));
       for (const x of gh.slice(0, MAX)) {
         const [tn, word] = GH_STATE[x.state] ?? ["plain", x.state ?? ""];
@@ -362,6 +368,8 @@ export class Links {
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(x.title)));
       rows.push(...more(issues.length));
     }
-    return v_flex().id("chat-links").w_full().gap(6).px(6).pb(2).text_size(13).children(rows);
+    // карточкой в цвет поля ввода, как плашка Claude: свой фон, скругление, воздух между строками
+    return v_flex().id("chat-links").w_full().gap(10).pl(16).pr(10).py(10).rounded(14).bg(t.input ?? t.raised)
+      .border_1().border_color(alpha(t.foreground, 0.05)).text_size(13.5).children(rows);
   }
 }
