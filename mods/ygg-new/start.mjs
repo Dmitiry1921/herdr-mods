@@ -1,11 +1,13 @@
-// ygg-new: первый ход нового чата herdr-chat. node start.mjs <chat> <model|""> <mode> <text>
+// ygg-new: первый ход нового чата herdr-chat. node start.mjs <chat> <model|""> <mode> <text> [<картинки JSON>]
 // Ждёт, пока хост чата запишет своё состояние, подключается по WebSocket с его токеном,
 // ставит модель и режим и отправляет текст. Итог — строка JSON в stdout.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const [, , chat, model, mode, text] = process.argv;
+const [, , chat, model, mode, text, imagesArg] = process.argv;
+let images = [];
+try { images = JSON.parse(imagesArg || "[]").filter((x) => typeof x === "string"); } catch {}
 const file = path.join(os.homedir(), ".config/herdr-app/data/herdr-chat/chats", `${chat}.json`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -59,7 +61,7 @@ if (model) {
 }
 if (mode) out.steps.mode = (await req("set_permission_mode", { mode })).ok;
 // send тоже не отвечает: отправляем один раз (повтор задвоит задание) и ждём сообщение в чате.
-if (text) { req1("send", { text }); for (let i = 0; i < 40 && !sent; i++) await sleep(250); out.steps.send = sent; }
+if (text || images.length) { req1("send", { text: text ?? "", ...(images.length ? { images } : {}) }); for (let i = 0; i < 40 && !sent; i++) await sleep(250); out.steps.send = sent; }
 // У Codex агент поднимается с первым сообщением: режим, не вставший до него, ставим после.
 if (mode && !out.steps.mode) out.steps.mode = (await req("set_permission_mode", { mode })).ok;
 ws.onclose = null; ws.close();

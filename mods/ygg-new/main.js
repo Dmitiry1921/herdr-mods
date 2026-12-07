@@ -90,6 +90,9 @@ export default class YggNew extends View {
     this.input = InputState.new({ placeholder: "Опиши задачу для агента" });
     this.input.on("submit", (_e, cx) => this.start(cx));
     this.input.on("change", (_e, cx) => cx.notify());
+    // Картинка из буфера (⌘V без текста) или перетащенный файл: уходят в первом сообщении вместе с текстом.
+    this.input.on("paste_other", (_e, cx) => this.pasteImage(cx));
+    this.images = []; // абсолютные пути копий в data/ygg-new/images
     this.projectSearch = InputState.new({ placeholder: "Найти проект" });
     this.projectSearch.on("change", (_e, cx) => cx.notify());
     this.input.focus();
@@ -258,17 +261,48 @@ export default class YggNew extends View {
   // и окно молча висит в «запускаю» без текста ошибки.
   start(cx) { cx.spawn((cx) => this.launch(cx)); }
 
+  // Копии картинок — в папке Herdr: image() показывает только файлы под ней, а исходник могут удалить до отправки.
+  imageFile(ext) { return `${appHome()}/data/ygg-new/images/${Date.now().toString(36)}-${randomBytes(3).toString("hex")}.${ext}`; }
+
+  pasteImage(cx) {
+    cx.spawn(async (cx) => {
+      const dst = this.imageFile("png");
+      const r = await exec("sh", ["-c", 'mkdir -p "$(dirname "$0")" && osascript -e "set f to open for access POSIX file \"$0\" with write permission" -e "set eof f to 0" -e "write (the clipboard as «class PNGf») to f" -e "close access f" 2>/dev/null || { rm -f "$0"; exit 1; }', dst], { timeout: 15000 }).catch(() => ({ code: 1 }));
+      if (r.code === 0) { this.images.push(dst); this.error = null; } else this.error = "В буфере нет картинки";
+      cx.notify();
+    });
+  }
+
+  dropFiles(paths, cx) {
+    cx.spawn(async (cx) => {
+      for (const p of paths) {
+        const ext = p.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase() ?? "";
+        // HEIC с iPhone и прочие, которые модель не берёт, — в JPEG, как в чате.
+        const plain = ["png", "jpg", "jpeg", "gif", "webp"].includes(ext), convert = ["heic", "heif", "tif", "tiff", "bmp"].includes(ext);
+        if (!plain && !convert) { this.error = `Не картинка: ${p.split("/").pop()}`; continue; }
+        const dst = this.imageFile(plain ? ext : "jpg");
+        const r = await exec("sh", ["-c", plain ? 'mkdir -p "$(dirname "$1")" && cp "$0" "$1"'
+          : 'mkdir -p "$(dirname "$1")" && sips -s format jpeg -s formatOptions 85 -Z 2400 "$0" --out "$1" >/dev/null', p, dst], { timeout: 60000 }).catch(() => ({ code: 1 }));
+        if (r.code === 0) this.images.push(dst); else this.error = `Не открыл ${p.split("/").pop()}`;
+      }
+      this.input.focus();
+      cx.notify();
+    });
+  }
+
   async launch(cx) {
     const text = this.input.value().trim();
     const sp = this.selectedSpace();
-    if (!text || !sp || this.busy) return;
+    const images = [...this.images];
+    if ((!text && !images.length) || !sp || this.busy) return;
     this.busy = true; this.error = null; cx.notify();
     const model = this.models()[this.model]?.id ?? "";
     const mode = this.modeOf();
-    const name = text.split("\n")[0].slice(0, 60);
+    const name = text.split("\n")[0].slice(0, 60) || "Картинка";
     const on = sp.machine ?? null;
     try {
       if (on && this.agent === "deepseek") throw new Error("DeepSeek запускается только на этом Mac");
+      if (on && this.agent === "claude" && images.length) throw new Error("Claude на сервере идёт терминалом: картинки туда не передать");
       // Проект без открытого пространства: заводим его в той же папке и на той же машине, как боковая панель.
       if (sp.absent) {
         run("space.new", { name: sp.name, folder: sp.folder, machine: sp.machine ?? "", focus: false });
@@ -300,7 +334,7 @@ export default class YggNew extends View {
         // Из кнопки разделения в заголовке панели: чат рядом, в той же вкладке.
         if (props()?.split) run("pane.split", { ...props().split, mod: "chat", props: cp });
         else run("tab.new", { space: here, name, mod: "chat", props: cp });
-        exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/start.mjs`, chat, model, mode[this.agent] ?? "", text], { timeout: 90000 }).catch(() => {});
+        exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/start.mjs`, chat, model, mode[this.agent] ?? "", text, JSON.stringify(images)], { timeout: 90000 }).catch(() => {});
       } else {
         // Сюда доходит только Claude: Codex и на сервере открывается чатом.
         const argv = ["claude", ...(model ? ["--model", model] : []), "--permission-mode", mode.claude, text];
@@ -328,7 +362,7 @@ export default class YggNew extends View {
     const models = this.models();
     const mode = this.modeOf();
     const ico = (name, color) => svg(`${ICONS}/${name}.svg`).size(15).text_color(color ?? t.muted);
-    const can = Boolean(sp && this.input.value().trim()) && !this.busy && state !== "unavailable";
+    const can = Boolean(sp && (this.input.value().trim() || this.images.length)) && !this.busy && state !== "unavailable";
     const query = this.projectSearch?.value().trim().toLocaleLowerCase() ?? "";
     const projects = this.projects().flatMap((x) => {
       const available = x.ss.filter((s) => (s.machine ?? null) === machine);
@@ -342,7 +376,16 @@ export default class YggNew extends View {
       .text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { this.open = null; this.newProject(machine); cx.notify(); })
       .child(ico("plus")).child(machine ? "Новый проект на сервере…" : "Новый проект из папки…");
+    const home = appHome().replace(/\/$/, "") + "/";
+    // Миниатюры в строке под полем: окно фиксированной высоты, отдельный ряд в него не влезает. ✕ — убрать.
+    const thumbs = this.images.map((path, i) => div().id(`img-${i}`).relative().size(28).flex_none().rounded(6).overflow_hidden()
+      .border_1().border_color(t.border).cursor_pointer().tooltip("Картинка уйдёт в первом сообщении. Клик — убрать")
+      .on_click((_e, cx) => { this.images.splice(i, 1); cx.notify(); })
+      .child(image(path.startsWith(home) ? path.slice(home.length) : path).size(28))
+      .child(div().absolute().top(0).right(0).size(11).rounded_bl(4).bg(t.background ?? "#111").text_size(9).text_color(t.muted)
+        .flex().items_center().justify_center().child("✕")));
     return v_flex().size_full().bg(t.popover ?? t.chrome).p(18).gap(12).text_size(13).text_color(t.foreground)
+      .on_drop((e, cx) => this.dropFiles(e.paths ?? [], cx))
       .child(div().text_size(20).font_medium().child("Над чем поработаем?"))
       .child(v_flex().rounded(14).border_1().border_color(t.border).bg(t.background ?? t.chrome)
         .child(div().px(12).pt(10).pb(4).child(Input.new(this.input).w_full()))
@@ -350,6 +393,7 @@ export default class YggNew extends View {
           .when(this.modes().length > 0, (el) => el.child(this.picker("mode", ico(mode.icon, mode.color), mode.name, `Как подтверждать действия ${AGENTS.find((a) => a.id === this.agent)?.name}?`,
             this.modes().map((m) => ({ key: m.key, icon: ico(m.icon, m.color), name: m.name, tip: m.tip, color: m.color })), mode.key,
             (it) => { this.mode = it.key; }, t, { color: mode.color })))
+          .when(thumbs.length > 0, (el) => el.child(h_flex().ml(4).gap(4).items_center().children(thumbs)))
           .child(div().flex_1())
           .child(this.picker("agent", image(`${SIDEBAR}/${this.agent === "deepseek" ? "deepseek-badge" : this.agent}.svg`).size(14), AGENTS.find((a) => a.id === this.agent)?.name ?? this.agent, "Агент",
             AGENTS.map((a) => ({ key: a.id, icon: image(`${SIDEBAR}/${a.id === "deepseek" ? "deepseek-badge" : a.id}.svg`).size(16), name: a.name, tip: a.tip })), this.agent,
