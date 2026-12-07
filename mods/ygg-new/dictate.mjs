@@ -47,9 +47,10 @@ startServer();
 // Звук старта — до микрофона, чтобы не попал в запись.
 const ding = (name) => new Promise((r) => { const p = spawn("afplay", ["-v", "0.5", `/System/Library/Sounds/${name}.aiff`], { stdio: "ignore" }); p.on("exit", r); p.on("error", r); });
 if (!process.env.DICTATE_FILE) await ding("Tink");
-// -t: ffmpeg сам останавливается через 15 минут, даже если скрипт убили и он остался сиротой. Раньше такой ffmpeg
+// -t: запись не дольше 10 минут. На лимите ffmpeg останавливается сам, хвост дораспознаётся и текст остаётся в поле,
+// как после клика «стоп»; так же он останавливается, если скрипт убили и ffmpeg остался сиротой. Раньше такой ffmpeg
 // писал микрофон сутками.
-const LIMIT = 15 * 60;
+const LIMIT = 10 * 60;
 const mic = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", ...(process.env.DICTATE_FILE ? ["-re", "-i", process.env.DICTATE_FILE] : ["-f", "avfoundation", "-i", ":default"]), "-ac", "1", "-ar", String(RATE), "-f", "s16le", "-flush_packets", "1", "-t", String(LIMIT), "-y", `${base}.pcm`], { env, stdio: ["ignore", "ignore", "pipe"] });
 let micErr = "";
 mic.stderr.on("data", (d) => { micErr += d; });
@@ -65,7 +66,8 @@ const end = async (err) => {
   put("done", "1");
   process.exit(0);
 };
-setTimeout(() => void end("Запись дольше 15 минут"), LIMIT * 1000).unref();
+// Страховка, если запись на лимите не остановилась сама (ffmpeg завис): без неё скрипт висел бы до таймаута Herdr.
+setTimeout(() => void end(`Запись не остановилась за ${LIMIT / 60} минут`), (LIMIT + 120) * 1000).unref();
 // Скрипт остановили сигналом (Herdr закрылся, таймаут exec): микрофон и сервер не должны его пережить.
 for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => {
   try { mic.kill("SIGKILL"); } catch {}
