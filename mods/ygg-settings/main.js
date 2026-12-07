@@ -3,7 +3,7 @@
 // Группы: добавить, убрать. Пишет в тот же projects.json, панель подхватывает его сама за пару секунд.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { spaces, theme, home, appHome, readTextFile, writeTextFile, props, closeOverlay, run, updates, hc } from "herdr";
+import { spaces, theme, home, appHome, readTextFile, writeTextFile, props, closeOverlay, run, updates, hc, terminals } from "herdr";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
 import { PRIMARY, claudeEnvArgs, parseProfiles, profilePath, profilesFile } from "./claude-profiles.mjs";
@@ -110,8 +110,16 @@ export default class Settings extends View {
           cache, cfg.claude || "claude", "auth", "login", "--claudeai"]);
         if (result.code !== 0) throw new Error(result.stderr.trim() || "Не удалось открыть терминал Claude Code");
         const { address } = JSON.parse(result.stdout);
-        closeOverlay(props().overlay);
-        run("terminal.peek", { terminal: address });
+        // hc уже вернул адрес, но окно узнаёт о новом терминале после следующего снимка от core.
+        for (let i = 0; i < 30; i++) {
+          if (terminals().some((term) => term.address === address && term.state === "live")) {
+            closeOverlay(props().overlay);
+            run("terminal.peek", { terminal: address });
+            return;
+          }
+          await cx.sleep(100);
+        }
+        throw new Error("Терминал входа не появился в Herdr. Проверь браузер или нажми «Войти» ещё раз");
       } catch (e) {
         this.claudeError = e.message;
       } finally {
