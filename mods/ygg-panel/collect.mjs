@@ -8,7 +8,7 @@ import path from "node:path";
 import os from "node:os";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { claudeEnvArgs, parseProfiles, profileForSession, profilePath, profilesFile, PRIMARY } from "../ygg-settings/claude-profiles.mjs";
+import { claudeEnvArgs, claudeSubscriptionActive, parseProfiles, profileForSession, profilePath, profilesFile, PRIMARY } from "../ygg-settings/claude-profiles.mjs";
 
 const [, , term = "", argCwd = "", argKind = "", action = "", argSid = "", machine = ""] = process.argv;
 const HOME = os.homedir();
@@ -93,7 +93,7 @@ if (action === "bg-claude-limits") {
   const file = claudeCache(argSid);
   let auth;
   try { auth = JSON.parse(claude(argSid, ["auth", "status"], 6000, true)); } catch {}
-  if (argSid && (!auth?.loggedIn || auth.authMethod !== "claude.ai" || auth.apiProvider !== "firstParty")) {
+  if (argSid && !claudeSubscriptionActive(auth)) {
     writeJSON(`${file}.miss`, { status: auth ? "Нужен вход Claude Code" : "Нет данных" });
     process.exit(0);
   }

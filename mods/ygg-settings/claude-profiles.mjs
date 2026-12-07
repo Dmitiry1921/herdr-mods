@@ -34,3 +34,7 @@ export const CLAUDE_AUTH_ENV = [
 export function claudeEnvArgs(app, id) {
   return CLAUDE_AUTH_ENV.flatMap((key) => ["-u", key]).concat(`CLAUDE_CONFIG_DIR=${profilePath(app, id)}`);
 }
+
+export function claudeSubscriptionActive(auth) {
+  return auth?.loggedIn === true && auth.authMethod === "claude.ai" && auth.apiProvider === "firstParty";
+}

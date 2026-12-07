@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { claudeEnvArgs, parseProfiles, profileForSession, profilePath, profilesFile } from "./claude-profiles.mjs";
+import { claudeEnvArgs, claudeSubscriptionActive, parseProfiles, profileForSession, profilePath, profilesFile } from "./claude-profiles.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ygg-claude-check-"));
 const app = path.join(tmp, "herdr");
@@ -27,6 +27,10 @@ try {
   const renamed = [{ id: "", name: "Рабочий" }, { id: "personal", name: "Личный Max" }, profiles[1]];
   write(profilesFile(app), JSON.stringify(renamed));
   assert.deepEqual(parseProfiles(JSON.stringify(renamed)), renamed);
+  const signedIn = { loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" };
+  assert.equal(claudeSubscriptionActive(signedIn), true);
+  assert.equal(claudeSubscriptionActive({ ...signedIn, loggedIn: false }), false);
+  assert.equal(claudeSubscriptionActive({ ...signedIn, authMethod: "api_key" }), false);
   assert.throws(() => profilePath(app, "../escape"));
   const original = "eafdc822-fdd2-44d8-88bd-e99e9aaedb47";
   const projectDir = fs.realpathSync(tmp).concat("/project").replace(/[^A-Za-z0-9]/g, "-");
