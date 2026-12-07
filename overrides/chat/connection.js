@@ -1,4 +1,5 @@
-import { appHome, hc, home, readTextFile, terminals } from "herdr";
+import { appHome, hc, home, readTextFile } from "herdr";
+import { terminals } from "./live.js";
 import { exists } from "fs/promises";
 import { openLink } from "./transport.js";
 import { DEFAULT_PROVIDER, MOD, message } from "./util.js";

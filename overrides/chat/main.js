@@ -29,7 +29,8 @@ import { modeList, modeLook } from "./modes.js";
 import { View, div } from "gpui-kit";
 import { fps_monitor } from "gpui-fps";
 import { v_flex, h_flex, Popup } from "gpui-base";
-import { agents, appHome, closeOverlay, exec, focused, hc, home, nextCommand, notify, openOverlay, panes, props, readTextFile, run, settings, setShared, shared, spaces, terminals, theme, updates, window as appWindow, writeTextFile } from "herdr";
+import { agents, appHome, closeOverlay, exec, hc, home, nextCommand, notify, openOverlay, props, readTextFile, run, settings, setShared, shared, theme, updates, window as appWindow, writeTextFile } from "herdr";
+import { focused, panes, renderScope, spaces, terminals } from "./live.js";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
 import { modPanes, readDoc } from "./place.js";
@@ -2528,7 +2529,7 @@ export default class HerdrChat extends View {
     fs.writeFile(this.draftFile(), json).catch(() => {});
   }
 
-  render(cx) { return this.perf("render", () => this.renderInner(cx)); }
+  render(cx) { return this.perf("render", () => renderScope(() => this.renderInner(cx))); }
 
   renderInner(cx) {
     this.saveDraft();
