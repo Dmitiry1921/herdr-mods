@@ -2373,7 +2373,7 @@ export default class HerdrChat extends View {
     this.draftSaved = null; // пока черновик не прочитан, не перезаписывать его пустым полем
     cx.spawn(async (cx) => {
       await exec("mkdir", ["-p", `${appHome()}/data/chat-drafts`]).catch(() => {});
-      const raw = await fs.readFile(this.draftFile(), "utf8").catch(() => "");
+      const raw = await readTextFile(this.draftFile()).catch(() => "");
       try {
         const d = raw ? JSON.parse(raw) : null;
         if (d && !this.composer.value && !this.composer.chips.length) {
