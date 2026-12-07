@@ -2,7 +2,7 @@
 // Вместо встроенного workspace-status: «This computer · N agents» убраны, подсказка палитры осталась.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, run, window, keys, appHome, exec, openOverlay, updates, checking } from "herdr";
+import { theme, run, window, keys, appHome, exec, openOverlay, updates, checking, spaces, panes, layout } from "herdr";
 
 const YELLOW = "#f5cd47";
 const alpha = (c, a) => (typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c + Math.round(a * 255).toString(16).padStart(2, "0") : c);
@@ -110,7 +110,20 @@ export default class YggStatus extends View {
         .child(svg("mods/ygg-status/icons/coins.svg").size(13).text_color(YELLOW)).child(div().text_color(t.foreground).child(String(L.credits)))));
   }
 
+  // Сплит: у каждой панели своя шапка (мод pane) с агентом, сессией и проектом, а в шапке последней — «+» и кнопки
+  // правой панели. Верхняя полоса (ygg-tabs) тогда лишняя и прячется; одна панель или развёрнутая — полоса снова на месте.
+  // Здесь, а не в ygg-tabs: скрытая полоса сама себя не вернёт, а нижняя строка видна всегда.
+  syncTopBar() {
+    const tab = spaces().find((s) => s.active)?.tabs?.find((x) => x.active);
+    const ps = tab ? panes().filter((p) => p.tab === tab.id) : [];
+    const split = ps.length > 1 && !ps.some((p) => p.zoomed);
+    const find = (n) => (n?.id === "tabs" ? n : (n?.children ?? []).map(find).find(Boolean) ?? null);
+    const bar = find(layout());
+    if (bar && Boolean(bar.hidden) !== split && Date.now() - (this.barAt ?? 0) > 400) { this.barAt = Date.now(); run(split ? "layout.hide" : "layout.show", { id: "tabs" }); }
+  }
+
   render() {
+    this.syncTopBar();
     const t = theme(), L = this.limits ?? {};
     const profiles = L.claudeProfiles ?? [];
     const groups = [

@@ -6,7 +6,17 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout, openOverlay, closeOverlay } from "herdr";
+import { panes, props, run, theme, home, layout, openOverlay, closeOverlay, spaces, shared, window, settings } from "herdr";
+
+function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) { const f = findNode(child, id); if (f) return f; }
+  return null;
+}
+const AGENT_ICON = (k) => `mods/ygg-sidebar/icons/${k === "deepseek" ? "deepseek-badge" : k}.svg`;
+// ygg: значки правой панели, как в верхней полосе (ygg-tabs): при сплите она скрыта, они в шапке последней панели.
+const PANEL_TIPS = { summary: "Сводка: контекст, лимиты, коннекторы", files: "Файлы проекта", changes: "Изменения в git" };
+const PANEL_ICONS = { summary: "mods/ygg-panel/icons/panel.svg", files: "mods/files/file.svg", changes: "mods/changes/changes.svg" };
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -80,23 +90,53 @@ export default class Pane extends View {
       .child(div().px(8).text_size(11.5).text_color(t.dim).child("Сессию: правый клик в панели › Открыть справа"));
   }
 
+  // ygg: «+» и значки правой панели — в шапке последней панели сплита, пока верхняя полоса скрыта (ygg-status).
+  barButtons(t, space) {
+    const root = layout(), panel = findNode(root, "panel"), body = findNode(root, "panel-body");
+    const enabled = ["summary", ...(shared("workspace.panels") ?? ["files", "changes"])];
+    const btn = (id, tip, ic, on, act) => div().id(`ph-${id}`).size(24).flex_none().flex().items_center().justify_center().rounded(6)
+      .tooltip(tip).bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); act(); })
+      .child(svg(ic).size(14));
+    return [
+      btn("new", "Новая сессия. Клик — выбрать агента, модель и где запускать", "mods/ygg-new/icons/plus.svg", false,
+        () => openOverlay({ mod: "ygg-new", kind: "dialog", width: 720, height: 210, props: { spaces: space ? [space.id] : [] } })),
+      ...enabled.filter((id) => PANEL_ICONS[id]).map((id) => {
+        const on = Boolean(panel && !panel.hidden && body?.active === id);
+        return btn(`panel-${id}`, `${PANEL_TIPS[id]}. Клик — ${on ? "скрыть панель" : "показать справа"}`, PANEL_ICONS[id], on, () => {
+          if (on) run("layout.hide", { id: "panel" });
+          else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
+        });
+      }),
+    ];
+  }
+
   render(cx) {
     const t = theme();
     if (props()?.menu) return this.menuView(t);
     const p = this.me();
     if (!p) return div();
-    // ygg: имя панели первым — чат ставит туда название своей сессии; у панели мода нет программы, значок — по агенту чата.
+    // ygg: как верхняя полоса: значок агента, название сессии (чат зовёт панель по ней), серым — проект.
     const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
-    const agent = p.mod ? p.props?.provider : null;
-    const pic = icon(p.program, 14, t.dim)
-      ?? (agent ? image(`mods/ygg-sidebar/icons/${agent === "deepseek" ? "deepseek-badge" : agent}.svg`).w(14).h(14).flex_none() : null);
+    const kind = p.mod ? shared("ygg.paneKind")?.[p.pane] : null;
+    const pic = kind ? image(AGENT_ICON(kind)).w(16).h(16).flex_none() : icon(p.program, 15, t.dim);
+    const space = spaces().find((s) => (s.tabs ?? []).some((x) => x.id === p.tab));
     const st = p.status;
     const pane = p.pane;
     const bottom = paneFrame(layout())?.header?.position === "bottom";
+    const root = layout(), barHidden = Boolean(findNode(root, "tabs")?.hidden);
+    const mine = panes().filter((x) => x.tab === p.tab);
+    const last = mine[mine.length - 1]?.pane === pane, first = mine[0]?.pane === pane;
+    // Верхняя полоса скрыта, а боковая свёрнута: кнопки окна macOS ложатся на шапку первой панели — отступ, как у полосы.
+    const w = window(), sidebar = findNode(root, "sidebar");
+    const lights = barHidden && first && w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
+      ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0) - 8) : 10;
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
       .px(10)
+      .pl(lights)
       .gap(8)
       .items_center()
       .bg(t.background)
@@ -107,8 +147,9 @@ export default class Pane extends View {
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(pic))
-      .child(div().flex_none().truncate().max_w(420).font_medium().text_color(t.foreground).child(name))
-      .child(div().flex_1().truncate().text_color(t.dim).child(folder(p.cwd)))
+      .child(div().min_w(0).truncate().text_size(13).font_medium().text_color(t.foreground).child(name))
+      .child(div().flex_none().text_size(13).text_color(t.dim).child(space?.name ?? folder(p.cwd)))
+      .child(div().flex_1())
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
@@ -116,6 +157,7 @@ export default class Pane extends View {
         .child(this.button(t, `ph-r-${pane}`, "split-right", () => this.splitMenu(pane, "right"), null, "Разделить вправо. Клик — выбрать: чат или терминал"))
         .child(this.button(t, `ph-d-${pane}`, "split-down", () => this.splitMenu(pane, "down"), null, "Разделить вниз. Клик — выбрать: чат или терминал"))
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }, p.zoomed ? "Клик — вернуть рядом с остальными" : "Клик — развернуть на всю вкладку"))
-        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane }, "Клик — закрыть панель")));
+        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane }, "Клик — закрыть панель")))
+      .when(barHidden && last, (el) => el.children(this.barButtons(t, space)));
   }
 }

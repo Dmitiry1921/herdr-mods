@@ -284,6 +284,9 @@ export default class HerdrChat extends View {
   renameTab() {
     const me = this.myPane();
     const name = this.displayName();
+    // ygg: у панели мода нет программы — шапке (мод pane) агент чата сообщается через shared.
+    const kind = this.provider ?? DEFAULT_PROVIDER;
+    if (me && shared("ygg.paneKind")?.[me.pane] !== kind) setShared("ygg.paneKind", { ...(shared("ygg.paneKind") ?? {}), [me.pane]: kind });
     if (!me || name === "New chat") return;
     // ygg: и панель зовётся по сессии — её шапка (мод pane) показывает это имя, в сплите видно, где какая сессия.
     // Имя, данное панели руками, не трогаем.
