@@ -825,6 +825,12 @@ export default class HerdrChat extends View {
     this.dialog.sync(s.dialog);
     this.keepAuto(s, cx);
     this.keepEffort(s, cx);
+    // ygg: аккаунт Claude, под которым чат работает сейчас, — боковой панели: иначе она гадает по тому, с чем вкладку
+    // открыли, и после смены аккаунта или форка показывала другой (пользователь, 07.12.2026: «в панели ОТТ, в чате 16skala»).
+    if ((this.provider ?? DEFAULT_PROVIDER) === "claude" && !this.sub) {
+      const acc = this.claudeAccountId() ?? "";
+      if ((shared("ygg.chatAccount") ?? {})[this.chat] !== acc) setShared("ygg.chatAccount", { ...(shared("ygg.chatAccount") ?? {}), [this.chat]: acc });
+    }
     this.composer.dialogKeys = s.dialog?.method === "select" || s.dialog?.method === "confirm";
     this.composer.askCard = s.dialog?.method === "permission" || s.dialog?.method === "questions" ? s.dialog.method : null;
     if (s.editorText != null && s.editorText !== this.editorAcked) {

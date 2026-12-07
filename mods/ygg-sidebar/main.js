@@ -715,7 +715,8 @@ export default class YggSidebar extends View {
     const status = st === "error" ? "blocked" : st;
     const subs = ts.flatMap((t) => kids.get(t.address) ?? []);
     chatId ??= chatPane?.props?.chat ?? null;
-    const claudeProfile = this.claudeRoutes[chatId]?.profile ?? (chatPane?.props?.claudeProfile || profileForSession(appHome(), chatPane?.props?.session));
+    // Что говорит сам чат — первым: он знает, под каким аккаунтом работает сейчас.
+    const claudeProfile = this.chatAccounts?.[chatId] ?? this.claudeRoutes[chatId]?.profile ?? (chatPane?.props?.claudeProfile || profileForSession(appHome(), chatPane?.props?.session));
     return { kind, status, parked: !status && parked ? parked : null, sleepId: parked ?? claudeId, chatId,
       cwd: chatPane?.props?.cwd ?? cwd, subs, chat: Boolean(chatPane), title, claudeProfile };
   }
@@ -1046,6 +1047,7 @@ export default class YggSidebar extends View {
     this.hiddenIds = new Set(shared("ygg.hidden") ?? []);
     this.ext = shared("ygg.ext"); // один разбор за отрисовку: shared() отдаёт копию, а сортировка звала его на каждое сравнение
     this.claudeRoutes = { ...this.ext?.mac?.routes, ...shared(ACCOUNT_ROUTES_KEY) };
+    this.chatAccounts = shared("ygg.chatAccount") ?? {};
     this.retired = new Set(Object.values(this.claudeRoutes).flatMap((r) => r?.retired ?? []));
     this.openChats = new Set([...all.map((x) => x.labels?.["herdr-chat.chat"]), ...ps.map((p) => p.props?.chat)].filter(Boolean));
     for (const p of ps) if (p.terminal && !tabTerms.has(p.tab)) { const x = all.find((y) => y.address === p.terminal); if (x) tabTerms.set(p.tab, [x]); }
