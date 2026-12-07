@@ -25,6 +25,10 @@ export class Timeline {
     this.total = 0;
     this.shown = [];
     this.heightsSeen = null; // debug only (trace()): row id → [[ms, height]…], the heights it was measured at
+    // ygg: якорь прокрутки — первая видимая строка и её место на экране {id, y}. Строки выше неё рисуются отдельным
+    // блоком, прижатым низом к якорю, и растут вверх: строка, впервые измеренная выше (оценка ≠ настоящая высота),
+    // и подгруженная история больше не сдвигают то, что на экране (пользователь, 07.12.2026: «скролл постоянно дёргается»).
+    this.anchor = null;
   }
 
   h(r) {
@@ -35,11 +39,13 @@ export class Timeline {
     if (this.sticky && dy > 0) {
       this.sticky = false;
       this.top = Math.max(0, this.total - this.viewH);
+      this.anchor = null;
     }
     if (this.sticky) return;
     this.top -= dy;
-    if (this.top < 0) this.top = 0;
-    if (this.top >= this.total - this.viewH - 2) this.sticky = true;
+    if (this.anchor) this.anchor.y += dy; // якорь едет вместе с прокруткой
+    if (this.top < 0) { this.top = 0; this.anchor = null; }
+    if (this.top >= this.total - this.viewH - 2) { this.sticky = true; this.anchor = null; }
   }
 
   trace(debug) {
@@ -48,13 +54,12 @@ export class Timeline {
 
   toBottom() {
     this.sticky = true;
+    this.anchor = null;
   }
 
-  // Items were put in front (history): keep what's on screen where it is.
-  prepended(items) {
-    if (this.sticky) return;
-    for (const it of items) this.top += this.h(it);
-  }
+  // Items were put in front (history): what's on screen stays put by the anchor (view() puts top back from it).
+  // ygg: раньше top сдвигался на оценки сырых сообщений, а строки ленты — другие (группы, подвалы): скачок на подгрузке.
+  prepended(_items) {}
 
   // items: the rows (rows.js); row(r): its element; onNearTop(): page older
   // items; thumb: the scrollbar's color (drawn at the pane's edge while scrolled up).
@@ -76,12 +81,22 @@ export class Timeline {
       this.top = Math.max(0, total - this.viewH);
       place = (e) => (total <= this.viewH ? e.top(0) : e.bottom(0));
     } else {
+      // место на экране держит якорь: top — от него, а не наоборот
+      const ai = this.anchor ? items.findIndex((x) => x.id === this.anchor.id) : -1;
+      if (ai >= 0) this.top = offs[ai] - this.anchor.y;
       this.top = Math.max(0, Math.min(this.top, total - this.viewH));
       let i = 0;
       while (i < items.length && offs[i] + this.h(items[i]) < this.top - OVERSCAN) i++;
-      const first = i < items.length ? offs[i] : 0;
       while (i < items.length && offs[i] < this.top + this.viewH + OVERSCAN) rows.push(i++);
-      place = (e) => e.top(first - this.top);
+      // новый якорь — первая строка, видная хотя бы краем
+      const a = rows.find((k) => offs[k] + this.h(items[k]) > this.top) ?? rows[0];
+      this.anchor = a === undefined ? null : { id: items[a].id, y: offs[a] - this.top };
+      const y = this.anchor?.y ?? 0;
+      const cut = a === undefined ? 0 : rows.indexOf(a);
+      const above = rows.slice(0, cut), below = rows.slice(cut);
+      // выше якоря — низом к якорю (растёт вверх), от якоря и ниже — верхом к нему
+      place = (e, measured) => e.child(v_flex().absolute().left(0).right(0).bottom(this.viewH - y).children(above.map((k) => measured(items[k]))))
+        .child(v_flex().absolute().left(0).right(0).top(y).children(below.map((k) => measured(items[k]))));
     }
     this.offsets = new Map(rows.map((i) => [items[i].id, offs[i]]));
     this.shown = rows.map((i) => items[i].id);
@@ -93,9 +108,7 @@ export class Timeline {
       if (old === s.height) return;
       this.heights.set(it.id, s.height);
       this.heightsSeen?.add(it.id, Math.round(s.height));
-      // A row above the viewport changed size: keep the view still.
-      const off = this.offsets.get(it.id);
-      if (!this.sticky && off !== undefined && off < this.top) this.top += s.height - (old ?? this.h(it));
+      // A row above the viewport changed size: the anchor keeps the view still (view() puts top back from it).
       // Sticky, a known row growing needs no redraw: it's pinned to the bottom.
       if (!this.sticky || old === undefined) cx.notify();
     });
@@ -110,7 +123,8 @@ export class Timeline {
         this.scrollBy(e.delta.y);
         if (before[0] !== this.top || before[1] !== this.sticky) cx.notify();
       })
-      .child(place(v_flex().absolute().left(0).right(0)).children(rows.map((i) => measured(items[i]))))
+      .when(this.sticky || total <= this.viewH, (e) => e.child(place(v_flex().absolute().left(0).right(0)).children(rows.map((i) => measured(items[i])))))
+      .when(!(this.sticky || total <= this.viewH), (e) => place(e, measured))
       .when(!this.sticky && total > this.viewH && Boolean(thumb), (e) => {
         const h = Math.max(28, (this.viewH * this.viewH) / total);
         const y = ((this.viewH - h) * this.top) / Math.max(1, total - this.viewH);
