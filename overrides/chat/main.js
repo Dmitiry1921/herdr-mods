@@ -25,7 +25,7 @@
 //   status:toggle-hidden, statuses (the +N popover), plan (opens or closes the plan strip's steps),
 //   handoff:return|show|close|cancel (the hand-off banner), conflict:go|take
 
-import { modeList } from "./modes.js";
+import { modeList, modeLook } from "./modes.js";
 import { View, div } from "gpui-kit";
 import { fps_monitor } from "gpui-fps";
 import { v_flex, h_flex, Popup } from "gpui-base";
@@ -823,6 +823,7 @@ export default class HerdrChat extends View {
     // A permission or questions card leaves the keyboard in the composer
     // (number keys, Enter and Esc answer while it's empty).
     this.dialog.sync(s.dialog);
+    this.keepAuto(s, cx);
     this.composer.dialogKeys = s.dialog?.method === "select" || s.dialog?.method === "confirm";
     this.composer.askCard = s.dialog?.method === "permission" || s.dialog?.method === "questions" ? s.dialog.method : null;
     if (s.editorText != null && s.editorText !== this.editorAcked) {
@@ -1171,6 +1172,28 @@ export default class HerdrChat extends View {
     return this.thinkingLevels().length > 0;
   }
 
+  // ygg: режим по умолчанию — «Авто», всегда и везде (пользователь, 07.12.2026: «при открытии любой сессии … всегда
+  // должен стоять автомод»). Агент стартует, перезапускается, сменил аккаунт или вышел из плана — и оказывается в
+  // «Спрашивать»: возвращаем «Авто». Другие режимы (план, только чтение…) не трогаем; «Спрашивать», выбранное здесь
+  // руками, остаётся до закрытия чата.
+  keepAuto(s, cx) {
+    if (this.sub || this.askChosen || s.dialog) return;
+    const modes = s.capabilities?.permissionModes ?? [];
+    const auto = modes.find((m) => modeLook(m).key === "auto");
+    if (!auto || s.permissionMode === auto.id) return;
+    if (!s.permissionMode || modeLook({ id: s.permissionMode }).key !== "ask") return;
+    if (Date.now() - (this.autoAt ?? 0) < 3000) return;
+    this.autoAt = Date.now();
+    // Молча: агент может ещё подниматься, следующее состояние попробует снова.
+    this.req("set_permission_mode", { mode: auto.id }, cx).catch(() => {});
+  }
+
+  // Режим, выбранный руками: «Спрашивать» больше не меняем на «Авто», любой другой — снова можно.
+  chooseMode(id, cx) {
+    this.askChosen = modeLook({ id }).key === "ask";
+    this.fire("set_permission_mode", { mode: id }, cx);
+  }
+
   // Shift+Tab: the agent's next permission mode (Ask → Accept edits → Plan → …);
   // an agent with none (Pi) cycles the thinking level instead, as its own TUI does.
   cycleMode(cx) {
@@ -1180,7 +1203,7 @@ export default class HerdrChat extends View {
     const i = modes.findIndex((m) => m.id === s.permissionMode);
     const next = modes[(i + 1) % modes.length];
     this.flash(`Режим: ${next.name}`, cx);
-    this.fire("set_permission_mode", { mode: next.id }, cx);
+    this.chooseMode(next.id, cx);
   }
 
   // The next thinking level (effort) the current model allows, wrapping around.
@@ -1372,7 +1395,7 @@ export default class HerdrChat extends View {
     if (!items.length) return this.flash(`${this.providerName()} has no permission modes`, cx);
     this.openPicker(new Picker("permission", `Как подтверждать действия ${this.providerName()}?`, items, (it, cx) => {
       this.closePicker(cx);
-      this.fire("set_permission_mode", { mode: it.value }, cx);
+      this.chooseMode(it.value, cx);
     }, { hint: keyHint("mode") }), cx);
   }
 
