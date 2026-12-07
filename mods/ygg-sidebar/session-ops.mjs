@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
+import { pipeline } from "node:stream/promises";
 import { profilePath } from "../ygg-settings/claude-profiles.mjs";
 
 const [, , op, kind, id, cwd = os.homedir(), profile] = process.argv;
@@ -29,32 +30,61 @@ const find = () => {
 const file = find();
 if (op === "find") out({ ok: Boolean(file), path: file });
 if (!["fork", "archive", "unarchive"].includes(op)) out({ ok: false, error: `неизвестная операция ${op}` });
-if (!file) out({ ok: false, code: "missing", error: "файл сессии не найден" });
+
+const missing = { ok: false, code: "missing", error: "файл сессии не найден" };
+
+async function forkClaude() {
+  const source = file ?? id;
+  const old = path.basename(source, ".jsonl"), fresh = randomUUID();
+  if (!UUID.test(old) || path.extname(source) !== ".jsonl" || !path.isAbsolute(source)) return missing;
+  // Сохраняем каталог проекта, который уже вычислил Claude Code для этой папки.
+  const dir = profile === undefined ? path.dirname(source) : path.join(
+    profile ? profilePath(APP, profile) : process.env.CLAUDE_CONFIG_DIR || path.join(HOME, ".claude"),
+    "projects", path.basename(path.dirname(source)));
+  const dest = path.join(dir, `${fresh}.jsonl`);
+  // Herdr может передать этот путь Claude как новый session-id, если истории ещё нет.
+  if (!file) return { ...missing, path: dest };
+  const empty = { ok: false, code: "empty", error: "В сессии ещё нет сохранённой истории", path: dest };
+  const { size, birthtimeMs: born } = fs.statSync(file);
+  if (!size) return empty;
+
+  function rewrite(line, partial = false) {
+    if (!line.trim()) return "";
+    let record;
+    try { record = JSON.parse(line); } catch (e) { if (partial) return ""; throw e; }
+    if (record.sessionId === old) record.sessionId = fresh;
+    return JSON.stringify(record) + "\n";
+  }
+  // Read a fixed snapshot. An external Claude can still be appending to a manual fork's source.
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = `${dest}.tmp`;
+  let written = 0;
+  try {
+    await pipeline(fs.createReadStream(file, { encoding: "utf8", end: size - 1 }), async function* (input) {
+      let rest = "";
+      for await (const chunk of input) {
+        const lines = (rest + chunk).split("\n");
+        rest = lines.pop();
+        for (const line of lines) {
+          const record = rewrite(line);
+          if (record) { written++; yield record; }
+        }
+      }
+      const last = rewrite(rest, true);
+      if (last) { written++; yield last; }
+    }, fs.createWriteStream(tmp, { mode: 0o600, flags: "wx" }));
+    if (!written) return empty;
+    fs.renameSync(tmp, dest);
+    return { ok: true, path: dest, born };
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
 
 if (op === "fork" && kind === "claude") {
-  try {
-    const old = path.basename(file, ".jsonl"), fresh = randomUUID();
-    if (!UUID.test(old) || path.extname(file) !== ".jsonl") throw new Error("Некорректный файл сессии Claude");
-    // Сохраняем каталог проекта, который уже вычислил Claude Code для этой папки.
-    const dir = profile === undefined ? path.dirname(file) : path.join(
-      profile ? profilePath(APP, profile) : process.env.CLAUDE_CONFIG_DIR || path.join(HOME, ".claude"),
-      "projects", path.basename(path.dirname(file)));
-    const text = fs.readFileSync(file, "utf8").split("\n");
-    const records = text.flatMap((line, i) => {
-      if (!line.trim()) return [];
-      let record;
-      try { record = JSON.parse(line); } catch (e) { if (i === text.length - 1) return []; throw e; }
-      if (record.sessionId === old) record.sessionId = fresh;
-      return [JSON.stringify(record)];
-    });
-    if (!records.length) out({ ok: false, code: "empty", error: "В сессии ещё нет сохранённой истории" });
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const dest = path.join(dir, `${fresh}.jsonl`);
-    fs.writeFileSync(`${dest}.tmp`, records.join("\n") + "\n", { mode: 0o600, flag: "wx" });
-    fs.renameSync(`${dest}.tmp`, dest);
-    out({ ok: true, path: dest });
-  } catch (e) { out({ ok: false, error: e.message }); }
+  try { out(await forkClaude()); } catch (e) { out({ ok: false, error: e.message }); }
 }
+if (!file) out(missing);
 
 const thread = path.basename(file, ".jsonl").match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/)?.[1];
 const p = spawn("codex", ["app-server"], { stdio: ["pipe", "pipe", "ignore"], cwd });

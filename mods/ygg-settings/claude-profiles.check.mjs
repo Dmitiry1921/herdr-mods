@@ -1,9 +1,10 @@
-// node mods/ygg-settings/claude-profiles.check.mjs
+// node mods/ygg-settings/claude-profiles.check.mjs [--large]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { claudeEnvArgs, claudeSubscriptionActive, parseProfiles, profileForSession, profilePath, profilesFile } from "./claude-profiles.mjs";
 
@@ -56,11 +57,54 @@ try {
   assert.equal(JSON.parse(fs.readFileSync(returned.path)).message.content, record.message.content);
   assert.equal(run(ops, "fork", "claude", `${clone.path}.missing`, cwd, "").code, "missing");
 
+  const final = { type: "system", subtype: "compact_boundary", sessionId: original };
+  write(source, `${JSON.stringify(record)}\n${JSON.stringify(final)}`);
+  const compacted = run(ops, "fork", "claude", source, cwd, "personal");
+  assert.ok(compacted.ok, compacted.error);
+  assert.equal(fs.readFileSync(compacted.path, "utf8").trim().split("\n").map(JSON.parse).at(-1).subtype, final.subtype);
+  write(source, `${JSON.stringify(record)}\n{corrupt}\n`);
+  assert.equal(run(ops, "fork", "claude", source, cwd, "personal").ok, false);
+  assert.ok(!fs.readdirSync(path.dirname(clone.path)).some((name) => name.endsWith(".tmp")));
+  write(source, JSON.stringify(record) + "\n");
+
   const registry = path.join(app, "data/herdr-chat/chats/c-fixture.json");
   write(registry, JSON.stringify({ chat: "c-fixture", provider: "claude", cwd, sessionFile: clone.path }));
   const sidebar = run("../ygg-sidebar/external.mjs", "--here");
   assert.equal(sidebar.items.find((s) => s.id === moved.sessionId)?.file, clone.path);
   assert.ok(sidebar.known.some((s) => s.chat === "c-fixture" && s.id === moved.sessionId));
+  const route = { profile: "personal", session: clone.path, at: 2, retired: [source] };
+  write(path.join(app, "data/herdr-chat/claude-accounts/c-fixture.json"), JSON.stringify(route));
+  write(registry, JSON.stringify({ chat: "c-fixture", provider: "claude", cwd, sessionFile: source, startedAt: 1 }));
+  const switched = run("../ygg-sidebar/external.mjs", "--here");
+  assert.deepEqual(switched.routes["c-fixture"], route);
+  assert.ok(switched.items.some((s) => s.id === moved.sessionId));
+  assert.ok(switched.known.some((s) => s.chat === "c-fixture" && s.id === moved.sessionId));
+  assert.ok(!switched.items.some((s) => s.id === original));
+
+  if (process.argv.includes("--large")) {
+    const count = 1420;
+    const payload = "я".repeat(512 * 1024);
+    const fd = fs.openSync(source, "w");
+    try {
+      for (let seq = 0; seq < count; seq++) fs.writeSync(fd, JSON.stringify({ ...record, seq, payload }) + "\n");
+      fs.writeSync(fd, JSON.stringify(final) + '\n{"type":"assis');
+    } finally { fs.closeSync(fd); }
+    const copy = run(ops, "fork", "claude", source, cwd, "personal");
+    assert.ok(copy.ok, copy.error);
+    const newId = path.basename(copy.path, ".jsonl");
+    let lines = 0;
+    for await (const line of createInterface({ input: fs.createReadStream(copy.path), crlfDelay: Infinity })) {
+      const entry = JSON.parse(line);
+      assert.equal(entry.sessionId, newId);
+      if (lines < count) {
+        assert.equal(entry.seq, lines);
+        assert.equal(entry.payload, payload);
+      } else assert.equal(entry.subtype, final.subtype);
+      lines++;
+    }
+    assert.equal(lines, count + 1);
+    process.stdout.write(`large transcript: ${fs.statSync(source).size} bytes, ${lines} records verified\n`);
+  }
 
   const cli = path.join(tmp, "claude");
   write(cli, `#!/bin/sh
