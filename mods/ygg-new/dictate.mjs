@@ -21,10 +21,22 @@ const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms)
 const put = (ext, s) => { fs.writeFileSync(`${base}.${ext}.tmp`, s); fs.renameSync(`${base}.${ext}.tmp`, `${base}.${ext}`); };
 // Файлы — под ~/.config/herdr-app/data/dictate: моды Herdr читают только в домашней папке и пишут только туда.
 fs.mkdirSync(base.slice(0, base.lastIndexOf("/")), { recursive: true });
-for (const e of ["pcm", "txt", "stop", "done", "err", "lvl"]) fs.rmSync(`${base}.${e}`, { force: true });
+for (const e of ["pcm", "txt", "stop", "done", "err", "lvl", "srv"]) fs.rmSync(`${base}.${e}`, { force: true });
 
-const port = 47600 + Math.floor(Math.random() * 300);
-const server = spawn("whisper-server", ["-m", MODEL, "-l", "ru", "--host", "127.0.0.1", "--port", String(port)], { env, stdio: "ignore" });
+// Вывод сервера — в <base>.srv: без него не разобрать, почему сервер не поднялся. Упавший сервер (порт занят)
+// поднимается заново на другом порту.
+let port = 0, server = null, srvExit = null;
+function startServer() {
+  port = 47600 + Math.floor(Math.random() * 300);
+  const log = fs.openSync(`${base}.srv`, "a");
+  const s = (server = spawn("whisper-server", ["-m", MODEL, "-l", "ru", "--host", "127.0.0.1", "--port", String(port)], { env, stdio: ["ignore", log, log] }));
+  fs.closeSync(log);
+  srvExit = null;
+  s.on("exit", (code, sig) => { if (s === server) srvExit = `вышел с кодом ${code ?? sig}`; });
+  s.on("error", (e) => { if (s === server) srvExit = e.message; });
+}
+const srvTail = () => { try { return fs.readFileSync(`${base}.srv`, "utf8").trim().split("\n").filter((l) => l.trim()).pop()?.slice(0, 160) ?? ""; } catch { return ""; } };
+startServer();
 // Звук старта — до микрофона, чтобы не попал в запись.
 const ding = (name) => new Promise((r) => { const p = spawn("afplay", ["-v", "0.5", `/System/Library/Sounds/${name}.aiff`], { stdio: "ignore" }); p.on("exit", r); p.on("error", r); });
 if (!process.env.DICTATE_FILE) await ding("Tink");
@@ -38,6 +50,7 @@ const end = async (err) => {
   try { server.kill(); } catch {}
   try { mic.kill("SIGINT"); } catch {}
   fs.rmSync(`${base}.pcm`, { force: true });
+  if (!err) fs.rmSync(`${base}.srv`, { force: true });
   fs.rmSync(`${base}.lvl`, { force: true });
   put("done", "1");
   process.exit(0);
@@ -109,10 +122,14 @@ setInterval(() => {
   try { put("lvl", levels.map((x) => x.toFixed(2)).join(",")); } catch {}
 }, 80).unref();
 
-// Модель грузится около секунды: пока её нет, запись уже идёт.
+// Модель грузится около секунды из кэша и дольше с диска или под нагрузкой; запись всё это время идёт, а Enter
+// дождётся распознавания. Раньше через 12 с диктовка обрывалась с «Не поднялся whisper-server», и сказанное терялось.
 let up = false;
-for (let i = 0; i < 120 && !up; i++) { try { await fetch(`http://127.0.0.1:${port}/`); up = true; } catch { await sleep(100); } }
-if (!up) await end("Не поднялся whisper-server");
+for (let t0 = Date.now(), starts = 1; !up && Date.now() - t0 < 90000;) {
+  if (srvExit) { if (starts++ >= 3) break; startServer(); }
+  try { await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2000) }); up = true; } catch { await sleep(200); }
+}
+if (!up) await end(`Не поднялся whisper-server (${srvExit ?? "не ответил за 90 с"})${srvTail() ? `: ${srvTail()}` : ""}`);
 
 let last = 0, from = 0;
 // Сначала дописать готовые фразы (каждая — один раз), потом текущую. Показывается готовое + текущее.
