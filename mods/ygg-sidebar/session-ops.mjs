@@ -29,7 +29,7 @@ const find = () => {
 const file = find();
 if (op === "find") out({ ok: Boolean(file), path: file });
 if (!["fork", "archive", "unarchive"].includes(op)) out({ ok: false, error: `неизвестная операция ${op}` });
-if (!file) out({ ok: false, error: "файл сессии не найден" });
+if (!file) out({ ok: false, code: "missing", error: "файл сессии не найден" });
 
 if (op === "fork" && kind === "claude") {
   try {
@@ -47,7 +47,7 @@ if (op === "fork" && kind === "claude") {
       if (record.sessionId === old) record.sessionId = fresh;
       return [JSON.stringify(record)];
     });
-    if (!records.length) throw new Error("В сессии ещё нет сохранённой истории");
+    if (!records.length) out({ ok: false, code: "empty", error: "В сессии ещё нет сохранённой истории" });
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const dest = path.join(dir, `${fresh}.jsonl`);
     fs.writeFileSync(`${dest}.tmp`, records.join("\n") + "\n", { mode: 0o600, flag: "wx" });

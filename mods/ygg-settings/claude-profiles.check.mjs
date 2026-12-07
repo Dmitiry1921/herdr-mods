@@ -23,8 +23,10 @@ const write = (file, text, options) => {
 
 try {
   const profiles = [{ id: "personal", name: "Личный" }, { id: "signed-out", name: "Ещё один" }];
-  write(profilesFile(app), JSON.stringify(profiles));
-  assert.deepEqual(parseProfiles(JSON.stringify(profiles)).map((p) => p.id), ["", "personal", "signed-out"]);
+  assert.deepEqual(parseProfiles(JSON.stringify(profiles)), [{ id: "", name: "Основной" }, ...profiles]);
+  const renamed = [{ id: "", name: "Рабочий" }, { id: "personal", name: "Личный Max" }, profiles[1]];
+  write(profilesFile(app), JSON.stringify(renamed));
+  assert.deepEqual(parseProfiles(JSON.stringify(renamed)), renamed);
   assert.throws(() => profilePath(app, "../escape"));
   const original = "eafdc822-fdd2-44d8-88bd-e99e9aaedb47";
   const projectDir = fs.realpathSync(tmp).concat("/project").replace(/[^A-Za-z0-9]/g, "-");
@@ -47,6 +49,8 @@ try {
   const returned = run(ops, "fork", "claude", clone.path, cwd, "");
   assert.equal(returned.ok, true, returned.error);
   assert.equal(path.dirname(returned.path), path.dirname(source));
+  assert.equal(JSON.parse(fs.readFileSync(returned.path)).message.content, record.message.content);
+  assert.equal(run(ops, "fork", "claude", `${clone.path}.missing`, cwd, "").code, "missing");
 
   const registry = path.join(app, "data/herdr-chat/chats/c-fixture.json");
   write(registry, JSON.stringify({ chat: "c-fixture", provider: "claude", cwd, sessionFile: clone.path }));
@@ -76,7 +80,9 @@ fi
     execFileSync(process.execPath, [fileURLToPath(new URL(collector, import.meta.url)), "", "", "", "bg-claude-limits", id], { env });
   }
   const limits = run(collector, "", "", "", "limits");
+  assert.equal(limits.claude.name, renamed[0].name);
   assert.equal(limits.claude.rows[0].pct, 97);
+  assert.equal(limits.claudeProfiles[0].name, renamed[1].name);
   assert.equal(limits.claudeProfiles[0].rows[0].pct, 41);
   assert.equal(limits.claudeProfiles[1].status, "Нужен вход Claude Code");
   assert.deepEqual(limits.claudeProfiles[1].rows, []);

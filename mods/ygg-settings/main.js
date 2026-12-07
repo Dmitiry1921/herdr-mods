@@ -3,10 +3,10 @@
 // Группы: добавить, убрать. Пишет в тот же projects.json, панель подхватывает его сама за пару секунд.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { spaces, theme, home, appHome, readTextFile, writeTextFile, props, closeOverlay, run, updates, hc, terminals } from "herdr";
+import { spaces, theme, home, appHome, readTextFile, writeTextFile, props, closeOverlay, run, updates, hc, terminals, setShared } from "herdr";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
-import { PRIMARY, claudeEnvArgs, parseProfiles, profilePath, profilesFile } from "./claude-profiles.mjs";
+import { PRIMARY, PROFILES_KEY, claudeEnvArgs, parseProfiles, profilePath, profilesFile } from "./claude-profiles.mjs";
 
 // Прокрутка с тонким полупрозрачным ползунком (2 px). Ширину встроенной полосы gpui задать не даёт, а смещение не отдаёт,
 // поэтому прокрутка своя, как в ленте чата: колесо и трекпад двигают содержимое, ползунок рисуется по тем же числам.
@@ -64,6 +64,8 @@ export default class Settings extends View {
     this.claudeName = InputState.new({ placeholder: "Название аккаунта, например «Личный»" });
     this.claudeName.on("submit", (_e, cx) => this.addClaude(cx));
     this.claudeName.on("change", (_e, cx) => cx.notify());
+    this.claudeRename = InputState.new({ placeholder: "Название аккаунта" });
+    this.claudeRename.on("submit", (_e, cx) => this.renameClaude(cx));
     cx.spawn(async (cx) => {
       try { this.claudeProfiles = parseProfiles(await readTextFile(profilesFile(appHome()))); } catch {}
       try { this.cfg = { groups: [], projects: {}, ...JSON.parse((await readTextFile(CONFIG())) ?? "{}") }; } catch {}
@@ -80,6 +82,63 @@ export default class Settings extends View {
     });
   }
 
+  async saveClaudeName(id, name, add = false) {
+    const file = profilesFile(appHome());
+    await fs.mkdir(`${appHome()}/data/ygg-settings`, { recursive: true });
+    const raw = await readTextFile(file);
+    const profiles = parseProfiles(raw);
+    if (profiles.some((p) => p.id !== id && p.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+      throw new Error("Аккаунт с таким названием уже есть");
+    }
+    const profile = { id, name };
+    if (add) profiles.push(profile);
+    else {
+      const i = profiles.findIndex((p) => p.id === id);
+      if (i < 0) throw new Error("Аккаунт Claude Code не найден");
+      profiles[i] = profile;
+    }
+    await writeTextFile(file, `${JSON.stringify(profiles, null, 2)}\n`, raw);
+    this.claudeProfiles = profiles;
+    setShared(PROFILES_KEY, profiles);
+    return profile;
+  }
+
+  editClaude(profile, cx) {
+    if (this.claudeBusy) return;
+    this.claudeEditing = profile?.id ?? null;
+    this.claudeError = null;
+    if (profile) {
+      this.claudeRename.set_value(profile.name);
+      this.claudeRename.focus();
+    }
+    cx.notify();
+  }
+
+  renameClaude(cx) {
+    const id = this.claudeEditing;
+    const name = this.claudeRename.value().trim().slice(0, 40);
+    if (id == null || this.claudeBusy) return;
+    if (!name) {
+      this.claudeError = "Введи название аккаунта";
+      cx.notify();
+      return;
+    }
+    this.claudeBusy = true;
+    this.claudeError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await this.saveClaudeName(id, name);
+        this.claudeEditing = null;
+      } catch (e) {
+        this.claudeError = e.message;
+      } finally {
+        this.claudeBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
   addClaude(cx, existing = null) {
     const name = this.claudeName.value().trim().slice(0, 40);
     if (this.claudeBusy || (!existing && !name)) return;
@@ -88,17 +147,10 @@ export default class Settings extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const app = appHome(), file = profilesFile(app);
+        const app = appHome();
         let profile = existing;
         if (!profile) {
-          await fs.mkdir(`${app}/data/ygg-settings`, { recursive: true });
-          const raw = await readTextFile(file).catch(() => null);
-          const profiles = parseProfiles(raw);
-          if (profiles.some((p) => p.name.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new Error("Аккаунт с таким названием уже есть");
-          profile = { id: randomBytes(8).toString("hex"), name };
-          profiles.push(profile);
-          await writeTextFile(file, `${JSON.stringify(profiles.slice(1), null, 2)}\n`, raw);
-          this.claudeProfiles = profiles;
+          profile = await this.saveClaudeName(randomBytes(8).toString("hex"), name, true);
           this.claudeName.set_value("");
         }
         await fs.mkdir(profilePath(app, profile.id), { recursive: true, mode: 0o700 });
@@ -340,7 +392,11 @@ export default class Settings extends View {
           .child(div().text_size(11).text_color(t.dim).child("АККАУНТЫ CLAUDE CODE"))
           .children(this.claudeProfiles.map((p) => h_flex().gap(8).items_center()
             .child(image(`${ICONS}/claude.svg`).size(14))
-            .child(div().flex_1().child(p.name))
+            .child(div().flex_1().min_w(0).child(this.claudeEditing === p.id ? Input.new(this.claudeRename).w_full() : div().truncate().child(p.name)))
+            .children(this.claudeEditing === p.id ? [
+              chip(`save-${p.id}`, "Сохранить", "Сохранить название аккаунта", (cx) => this.renameClaude(cx)),
+              chip(`cancel-${p.id}`, "Отмена", "Отменить переименование", (cx) => this.editClaude(null, cx)),
+            ] : [chip(`rename-${p.id}`, "Переименовать", "Изменить название аккаунта в Herdr", (cx) => this.editClaude(p, cx))])
             .when(Boolean(p.id), (el) => el.child(chip(`login-${p.id}`, "Войти", "Открыть вход в Claude Code", (cx) => this.addClaude(cx, p))))))
           .child(h_flex().gap(8).items_center()
             .child(div().flex_1().child(Input.new(this.claudeName).w_full()))

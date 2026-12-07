@@ -10,7 +10,7 @@ import { spaces, terminals, panes, machines, layout, shared, setShared, openOver
 import { randomBytes } from "crypto";
 import { sameFolder, sessionProjects } from "./project-catalog.js";
 import { ProjectDialog } from "./project-dialog.js";
-import { PRIMARY, claudeEnvArgs, parseProfiles, profileForSession, profilesFile } from "./claude-profiles.mjs";
+import { PRIMARY, PROFILES_KEY, SESSION_NODE as RUN, claudeEnvArgs, parseProfiles, profileForSession, profilesFile, sessionOpsArgs } from "./claude-profiles.mjs";
 
 // Прокрутка с тонким полупрозрачным ползунком (2 px). Ширину встроенной полосы gpui задать не даёт, а смещение не отдаёт,
 // поэтому прокрутка своя, как в ленте чата: колесо и трекпад двигают содержимое, ползунок рисуется по тем же числам.
@@ -42,11 +42,9 @@ const CONFIG = () => `${appHome()}/data/ygg-sidebar/projects.json`;
 const KNOWN = () => `${appHome()}/data/ygg-sidebar/known.json`;
 // Архив сессий: ушедшие из панели, их можно вернуть из меню проекта.
 const ARCHIVE = () => `${appHome()}/data/ygg-sidebar/archive.json`;
-const OPS = () => `${appHome()}/mods/ygg-sidebar/session-ops.mjs`;
 const SPLIT = () => `${appHome()}/mods/ygg-sidebar/split.mjs`;
 const EXTERNAL = () => `${appHome()}/mods/ygg-sidebar/external.mjs`;
 const newProject = () => openOverlay({ mod: "ygg-sidebar", kind: "dialog", width: 530, height: 520, props: { newProject: true } });
-const RUN = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); exec "${n:-node}" "$0" "$@"';
 
 // SSH-цель машины Herdr (её host из hc machine ls); чат Codex на ней ходит в демон Codex по ssh.
 let TARGETS = null;
@@ -59,7 +57,7 @@ const sshTarget = async (name) => {
   }
   return TARGETS[name] ?? name;
 };
-const ops = (...args) => exec("env", [`HERDR_APP_HOME=${appHome()}`, "sh", "-c", RUN, OPS(), ...args], { timeout: 40000 }).then((r) => JSON.parse(r.stdout || "{}")).catch((e) => ({ ok: false, error: String(e) }));
+const ops = (...args) => exec("env", sessionOpsArgs(appHome(), ...args), { timeout: 40000 }).then((r) => JSON.parse(r.stdout || "{}")).catch((e) => ({ ok: false, error: String(e) }));
 const shellQuote = (s) => "'" + s.replace(/'/g, "'\\''") + "'";
 const copy = (text) => exec("sh", ["-c", 'printf %s "$0" | pbcopy', text]);
 // ponytail: временный лог кликов, убрать после разбора.
@@ -147,7 +145,14 @@ export default class YggSidebar extends View {
       this.archive = await readJSON(ARCHIVE(), []);
       try {
         const raw = await readTextFile(profilesFile(appHome()));
-        if (raw !== this.claudeProfilesRaw) { this.claudeProfilesRaw = raw; this.claudeProfiles = parseProfiles(raw); cx.notify(); }
+        if (raw !== this.claudeProfilesRaw) {
+          this.claudeProfiles = parseProfiles(raw);
+          this.claudeProfilesRaw = raw;
+          if (!this.menu && !this.smenu && !this.popup && JSON.stringify(shared(PROFILES_KEY)) !== JSON.stringify(this.claudeProfiles)) {
+            setShared(PROFILES_KEY, this.claudeProfiles);
+          }
+          cx.notify();
+        }
       } catch {}
       try {
         const k = await readTextFile(KNOWN());
