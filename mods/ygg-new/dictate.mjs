@@ -30,6 +30,15 @@ try { words = [...new Set([...GLOSSARY, ...fs.readFileSync(`${base.slice(0, base
 // Пример фразы с терминами сильнее голого списка: whisper подражает стилю подсказки.
 const HINT = `В Herdr открыл чат Claude, в Yggdrasil задача из Jira, PR в Bitbucket. Термины: ${words.join(", ")}.`;
 for (const e of ["pcm", "txt", "stop", "done", "err", "lvl"]) fs.rmSync(`${base}.${e}`, { force: true });
+// Брошенные записи: процесс убили снаружи (Herdr перезагрузил мод, таймаут exec), а ffmpeg писал дальше — файлы
+// по 2–3 ГБ за сутки. Идущая запись дописывается каждую секунду, так что всё, что не менялось час, — мусор.
+{
+  const dir = base.slice(0, base.lastIndexOf("/"));
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith(".pcm")) continue;
+    try { if (Date.now() - fs.statSync(`${dir}/${f}`).mtimeMs > 3600000) fs.rmSync(`${dir}/${f}`, { force: true }); } catch {}
+  }
+}
 
 const port = 47600 + Math.floor(Math.random() * 300);
 const server = spawn("whisper-server", ["-m", MODEL, "-l", "ru", "-t", String(Math.max(4, Math.min(8, os.availableParallelism() - 2))), "--host", "127.0.0.1", "--port", String(port)], { env, stdio: "ignore" });
@@ -40,6 +49,8 @@ const mic = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", ...(process.e
 let micErr = "";
 mic.stderr.on("data", (d) => { micErr += d; });
 const micDone = new Promise((r) => mic.on("exit", r));
+// Убили нас — не оставлять микрофон и сервер работать без хозяина.
+for (const sig of ["SIGTERM", "SIGHUP", "SIGINT"]) process.on(sig, () => { try { mic.kill("SIGINT"); } catch {} try { server.kill(); } catch {} process.exit(1); });
 const end = async (err) => {
   if (!process.env.DICTATE_FILE) await ding(err ? "Basso" : "Pop");
   if (err) put("err", err);
@@ -95,10 +106,19 @@ async function hear(pcm, best = false) {
   const form = new FormData();
   form.append("file", new Blob([wav(pcm)], { type: "audio/wav" }), "a.wav");
   form.append("response_format", "text");
-  form.append("prompt", join(HINT, done.slice(-200)));
   if (best) form.append("beam_size", "5");
-  const r = await fetch(`http://127.0.0.1:${port}/inference`, { method: "POST", body: form });
-  const t = (await r.text()).replace(/\[[^\]]*\]/g, "").replace(/\s+/g, " ").trim();
+  const ask = async (prompt) => {
+    form.set("prompt", prompt);
+    const r = await fetch(`http://127.0.0.1:${port}/inference`, { method: "POST", body: form });
+    return (await r.text()).replace(/\[[^\]]*\]/g, "").replace(/\s+/g, " ").trim();
+  };
+  let t = await ask(join(HINT, done.slice(-200)));
+  // С подсказкой whisper иногда принимает речь за её продолжение и съедает начало: ответ начинается с «...» или «- »
+  // («...приключилась» вместо «Какая-то хуйня приключилась»). Тогда ещё раз без словаря.
+  if (/^(\.\.\.|…|-\s)/.test(t)) {
+    const again = await ask(done.slice(-200));
+    t = (again && !/^(\.\.\.|…)/.test(again) ? again : t).replace(/^(\.\.\.|…|-)\s*/, "");
+  }
   // whisper то берёт всю фразу в «», то нет — от этого прыгал весь текст
   return fix(/^«[^«»]*»[.!?…]?$/.test(t) ? t.replace(/^«|»(?=[.!?…]?$)/g, "") : t);
 }
