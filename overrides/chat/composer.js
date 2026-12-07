@@ -205,10 +205,11 @@ export class Composer {
     const show = async (cx) => {
       const text = await fs.readFile(`${base}.txt`, "utf8").catch(() => "");
       const lvl = await fs.readFile(`${base}.lvl`, "utf8").catch(() => "");
+      if (!this.dictLive && (await fs.readFile(`${base}.live`, "utf8").catch(() => ""))) { this.dictLive = true; cx.notify(); }
       if (lvl !== this.levelsRaw) { this.levelsRaw = lvl; this.levels = lvl ? lvl.split(",").map(Number) : []; cx.notify(); }
       if (text !== shown) { shown = text; this.set(glue(text)); cx.notify(); }
     };
-    this.dict = "rec"; this.dictErr = null;
+    this.dict = "rec"; this.dictErr = null; this.dictLive = false;
     cx.notify();
     const RUN = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); exec "${n:-node}" "$0" "$@"';
     const tick = cx.timer.every(100, (cx) => { cx.spawn(show); });
@@ -381,13 +382,15 @@ export class Composer {
       .tooltip(stop ? `Stop (Esc${keyHint("stop") ? ` · ${keyHint("stop")}` : ""})` : working ? "Steer (Enter)" : "Send (Enter)")
       .on_click((_e, cx) => c.action(stop ? "herdrchat_stop" : "herdrchat_enter", cx))
       .child(icon(stop ? "square" : "corner-down-left", stop ? 11 : 17));
-    const rec = this.dict === "rec", busy = this.dict === "busy";
+    // ygg: пока микрофон не открылся (до 4 с), не «запись», а ожидание: говорить — после звука
+    const warm = this.dict === "rec" && !this.dictLive;
+    const rec = this.dict === "rec" && !warm, busy = this.dict === "busy";
     const mic = round("dictate")
       .when(rec, (e) => e.bg(alpha(t.accent, 0.22)).text_color(t.accent))
       .when(!rec, (e) => e.text_color(this.dictErr ? (t.error ?? "#f87168") : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
-      .tooltip(rec ? "Идёт запись. Клик — остановить (Enter — дораспознать и отправить)" : busy ? "Распознаю речь" : this.dictErr ?? "Надиктовать. Клик — начать запись")
+      .tooltip(warm ? "Включаю микрофон: говори после звука" : rec ? "Идёт запись. Клик — остановить (Enter — дораспознать и отправить)" : busy ? "Распознаю речь" : this.dictErr ?? "Надиктовать. Клик — начать запись")
       .on_click((_e, cx) => this.dictate(cx))
-      .child(busy ? spinner(14, t.muted) : rec ? icon("square", 11) : icon("mic", 17));
+      .child(busy || warm ? spinner(14, warm ? t.accent : t.muted) : rec ? icon("square", 11) : icon("mic", 17));
     return v_flex().w_full().rounded(18).border_1().bg(t.input)
       .border_color(alpha(t.foreground, this.focused ? 0.16 : 0.07))
       .when(quotes.length > 0, (e) => e.child(v_flex().px(10).pt(10).gap(6).children(quotes)))

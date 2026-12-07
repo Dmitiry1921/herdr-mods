@@ -55,10 +55,11 @@ export class QuoteBar {
     const show = async (cx) => {
       const text = await fs.readFile(`${this.base}.txt`, "utf8").catch(() => "");
       if (text !== shown) { shown = text; this.input.set_value(pre && text && !/\s$/.test(pre) ? `${pre} ${text}` : `${pre}${text}`); cx.notify(); }
+      if (!this.live && (await fs.readFile(`${this.base}.live`, "utf8").catch(() => ""))) { this.live = true; cx.notify(); }
     };
-    this.dict = "rec";
+    this.dict = "rec"; this.live = false;
     cx.notify();
-    const tick = cx.timer.every(150, (cx) => { cx.spawn(show); });
+    const tick = cx.timer.every(100, (cx) => { cx.spawn(show); });
     cx.spawn(async (cx) => {
       await exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/dictate.mjs`, this.base], { timeout: 16 * 60000 }).catch(() => {});
       tick.cancel();
@@ -81,7 +82,8 @@ export class QuoteBar {
         .child(div().w(1).h(18).bg(t.border))
         .child(btn("q-mic", "Ответить голосом. Клик — поле для ответа и запись", () => this.open(true)).child(icon("mic", 15)));
     }
-    const rec = this.dict === "rec", busy = this.dict === "busy";
+    const warm = this.dict === "rec" && !this.live; // микрофон ещё открывается: говорить после звука
+    const rec = this.dict === "rec", busy = this.dict === "busy" || warm;
     return v_flex().size_full().p(10).gap(8).bg(bg).text_size(13).text_color(t.foreground)
       .child(div().pl(8).border_l_2().border_color(t.border).text_color(t.muted).max_h(38).overflow_hidden().child(p.text))
       .child(h_flex().gap(6).items_center()
@@ -89,6 +91,6 @@ export class QuoteBar {
         .child(btn("q-dict", rec ? "Остановить запись. Клик — дораспознать" : "Надиктовать ответ. Клик — запись", (cx) => this.dictate(cx))
           .text_color(rec ? t.ansi1 ?? t.foreground : t.muted)
           .child(busy ? spinner(14, t.muted) : icon(rec ? "square" : "mic", rec ? 11 : 15))))
-      .child(div().text_size(11.5).text_color(t.dim).child(rec || busy ? "Говори; Enter — дораспознать и добавить" : "Enter — добавить к сообщению, ответы уйдут вместе"));
+      .child(div().text_size(11.5).text_color(t.dim).child(warm ? "Включаю микрофон: говори после звука" : rec || busy ? "Говори; Enter — дораспознать и добавить" : "Enter — добавить к сообщению, ответы уйдут вместе"));
   }
 }

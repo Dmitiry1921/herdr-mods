@@ -242,10 +242,11 @@ export default class YggNew extends View {
     const show = async (cx) => {
       const text = await fs.readFile(`${base}.txt`, "utf8").catch(() => "");
       if (text !== shown) { shown = text; this.input.set_value(glue(text)); cx.notify(); }
+      if (!this.dictLive && (await fs.readFile(`${base}.live`, "utf8").catch(() => ""))) { this.dictLive = true; cx.notify(); }
     };
-    this.dict = "rec"; this.dictErr = null;
+    this.dict = "rec"; this.dictErr = null; this.dictLive = false;
     cx.notify();
-    const tick = cx.timer.every(250, (cx) => { cx.spawn(show); });
+    const tick = cx.timer.every(100, (cx) => { cx.spawn(show); });
     cx.spawn(async (cx) => {
       await exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/dictate.mjs`, base], { timeout: 16 * 60000 }).catch(() => {});
       tick.cancel();
@@ -404,10 +405,10 @@ export default class YggNew extends View {
           .child(h_flex().id("dictate").size(32).rounded_full().items_center().justify_center().cursor_pointer()
             .when(this.dict === "rec", (e) => e.bg(t.hover).text_color(RED).loop("opacity", { from: 0.55, to: 1, period: 1100 }))
             .when(this.dict !== "rec", (e) => e.text_color(this.dictErr ? RED : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
-            .tooltip(this.dict === "rec" ? "Идёт запись. Клик — остановить и вставить текст" : this.dict === "busy" ? "Распознаю речь" : this.dictErr ?? "Надиктовать. Клик — начать запись")
+            .tooltip(this.dict === "rec" && !this.dictLive ? "Включаю микрофон: говори после звука" : this.dict === "rec" ? "Идёт запись. Клик — остановить и вставить текст" : this.dict === "busy" ? "Распознаю речь" : this.dictErr ?? "Надиктовать. Клик — начать запись")
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .on_click((_e, cx) => this.dictate(cx))
-            .child(this.dict === "busy" ? svg("mods/workspace-chrome/spinner.svg").size(14).text_color(BLUE).spin(900)
+            .child(this.dict === "busy" || (this.dict === "rec" && !this.dictLive) ? svg("mods/workspace-chrome/spinner.svg").size(14).text_color(BLUE).spin(900)
               : svg(`${ICONS}/${this.dict === "rec" ? "square" : "mic"}.svg`).size(this.dict === "rec" ? 11 : 15)))
           .child(div().id("go").size(32).ml(4).rounded_full().flex().items_center().justify_center()
             .bg(can ? t.foreground : t.hover).cursor_pointer().tooltip(this.busy ? "Запускаю сессию" : "Клик — запустить сессию (Enter)")

@@ -29,7 +29,7 @@ let words = GLOSSARY;
 try { words = [...new Set([...GLOSSARY, ...fs.readFileSync(`${base.slice(0, base.lastIndexOf("/"))}/glossary.txt`, "utf8").split(/[\n,]/).map((w) => w.trim()).filter(Boolean)])]; } catch {}
 // Пример фразы с терминами сильнее голого списка: whisper подражает стилю подсказки.
 const HINT = `В Herdr открыл чат Claude, в Yggdrasil задача из Jira, PR в Bitbucket. Термины: ${words.join(", ")}.`;
-for (const e of ["pcm", "txt", "stop", "done", "err", "lvl"]) fs.rmSync(`${base}.${e}`, { force: true });
+for (const e of ["pcm", "txt", "stop", "done", "err", "lvl", "live"]) fs.rmSync(`${base}.${e}`, { force: true });
 // Брошенные записи: процесс убили снаружи (Herdr перезагрузил мод, таймаут exec), а ffmpeg писал дальше — файлы
 // по 2–3 ГБ за сутки. Идущая запись дописывается каждую секунду, так что всё, что не менялось час, — мусор.
 {
@@ -42,13 +42,28 @@ for (const e of ["pcm", "txt", "stop", "done", "err", "lvl"]) fs.rmSync(`${base}
 
 const port = 47600 + Math.floor(Math.random() * 300);
 const server = spawn("whisper-server", ["-m", MODEL, "-l", "ru", "-t", String(Math.max(4, Math.min(8, os.availableParallelism() - 2))), "--host", "127.0.0.1", "--port", String(port)], { env, stdio: "ignore" });
-// Звук старта — до микрофона, чтобы не попал в запись.
 const ding = (name) => new Promise((r) => { const p = spawn("afplay", ["-v", "0.5", `/System/Library/Sounds/${name}.aiff`], { stdio: "ignore" }); p.on("exit", r); p.on("error", r); });
-if (!process.env.DICTATE_FILE) await ding("Tink");
+// Микрофон — сразу. Раньше сначала ждали конца звука Tink (afplay 1,4 с), а холодный микрофон открывается до 4 с:
+// кнопка уже показывала запись, а первые слова не писались вовсе (пользователь, 07.12.2026). Теперь Tink звучит,
+// когда первые байты записи уже пришли: звук — знак «говори», а поле до него пишет «включаю микрофон» (<base>.live).
 const mic = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", ...(process.env.DICTATE_FILE ? ["-re", "-i", process.env.DICTATE_FILE] : ["-f", "avfoundation", "-i", ":default"]), "-ac", "1", "-ar", String(RATE), "-f", "s16le", "-flush_packets", "1", "-y", `${base}.pcm`], { env, stdio: ["ignore", "ignore", "pipe"] });
 let micErr = "";
 mic.stderr.on("data", (d) => { micErr += d; });
 const micDone = new Promise((r) => mic.on("exit", r));
+// Кусок записи со звуком Tink глушится нулями: whisper его не слышит.
+let muteFrom = 0, muteTo = 0;
+(async () => {
+  for (let i = 0; i < 500 && mic.exitCode === null; i++) {
+    let size = 0;
+    try { size = fs.statSync(`${base}.pcm`).size; } catch {}
+    if (size > 0) {
+      put("live", "1");
+      if (!process.env.DICTATE_FILE) { muteFrom = size - (size % BYTES); muteTo = muteFrom + RATE * BYTES * 0.5; void ding("Tink"); }
+      return;
+    }
+    await sleep(20);
+  }
+})();
 // Убили нас — не оставлять микрофон и сервер работать без хозяина.
 for (const sig of ["SIGTERM", "SIGHUP", "SIGINT"]) process.on(sig, () => { try { mic.kill("SIGINT"); } catch {} try { server.kill(); } catch {} process.exit(1); });
 const end = async (err) => {
@@ -94,7 +109,13 @@ function cut(pcm, from) {
   for (let i = best; i < d.length - 1; i++) if (d[i] + d[i + 1] < d[best] + d[best + 1]) best = i;
   return from + best * FRAME;
 }
-const read = () => { try { const b = fs.readFileSync(`${base}.pcm`); return b.subarray(0, b.length - (b.length % BYTES)); } catch { return null; } };
+const read = () => {
+  try {
+    const b = fs.readFileSync(`${base}.pcm`);
+    if (muteTo > muteFrom) b.fill(0, Math.min(muteFrom, b.length), Math.min(muteTo, b.length));
+    return b.subarray(0, b.length - (b.length % BYTES));
+  } catch { return null; }
+};
 let done = "";
 const join = (a, b) => [a, b].filter(Boolean).join(" ");
 // Распознать кусок записи. Подсказка — словарь и конец готового текста: whisper пишет термины латиницей и продолжает
