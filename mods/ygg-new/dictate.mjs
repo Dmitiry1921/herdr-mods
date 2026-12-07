@@ -18,13 +18,21 @@ const env = { ...process.env, PATH };
 const MODEL = `${H}/.cache/whisper-cpp/ggml-large-v3-turbo.bin`;
 const RATE = 16000, BYTES = 2; // моно, 16 бит
 const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms));
+// Термины, которые whisper без подсказки пишет по-русски («Гербер», «Клод», «России» вместо Yggdrasil). Свои — по строке
+// или через запятую в ~/.config/herdr-app/data/dictate/glossary.txt.
+const GLOSSARY = ["Claude", "Claude Code", "Codex", "Herdr", "Whisper", "Yggdrasil", "Jira", "Confluence", "Bitbucket", "GitHub",
+  "Jenkins", "PR", "worktree", "commit", "push", "merge", "sandbox", "staging", "prod", "TypeScript", "Node"];
 const put = (ext, s) => { fs.writeFileSync(`${base}.${ext}.tmp`, s); fs.renameSync(`${base}.${ext}.tmp`, `${base}.${ext}`); };
 // Файлы — под ~/.config/herdr-app/data/dictate: моды Herdr читают только в домашней папке и пишут только туда.
 fs.mkdirSync(base.slice(0, base.lastIndexOf("/")), { recursive: true });
+let words = GLOSSARY;
+try { words = [...new Set([...GLOSSARY, ...fs.readFileSync(`${base.slice(0, base.lastIndexOf("/"))}/glossary.txt`, "utf8").split(/[\n,]/).map((w) => w.trim()).filter(Boolean)])]; } catch {}
+// Пример фразы с терминами сильнее голого списка: whisper подражает стилю подсказки.
+const HINT = `В Herdr открыл чат Claude, в Yggdrasil задача из Jira, PR в Bitbucket. Термины: ${words.join(", ")}.`;
 for (const e of ["pcm", "txt", "stop", "done", "err", "lvl"]) fs.rmSync(`${base}.${e}`, { force: true });
 
 const port = 47600 + Math.floor(Math.random() * 300);
-const server = spawn("whisper-server", ["-m", MODEL, "-l", "ru", "--host", "127.0.0.1", "--port", String(port)], { env, stdio: "ignore" });
+const server = spawn("whisper-server", ["-m", MODEL, "-l", "ru", "-t", String(Math.max(4, Math.min(8, os.availableParallelism() - 2))), "--host", "127.0.0.1", "--port", String(port)], { env, stdio: "ignore" });
 // Звук старта — до микрофона, чтобы не попал в запись.
 const ding = (name) => new Promise((r) => { const p = spawn("afplay", ["-v", "0.5", `/System/Library/Sounds/${name}.aiff`], { stdio: "ignore" }); p.on("exit", r); p.on("error", r); });
 if (!process.env.DICTATE_FILE) await ding("Tink");
@@ -78,17 +86,50 @@ function cut(pcm, from) {
 const read = () => { try { const b = fs.readFileSync(`${base}.pcm`); return b.subarray(0, b.length - (b.length % BYTES)); } catch { return null; } };
 let done = "";
 const join = (a, b) => [a, b].filter(Boolean).join(" ");
-// Распознать кусок записи. Готовый текст идёт подсказкой: whisper продолжает фразу, а не начинает заново.
-async function hear(pcm) {
+// Распознать кусок записи. Подсказка — словарь и конец готового текста: whisper пишет термины латиницей и продолжает
+// фразу, а не начинает заново. best — лучом из 5 (медленнее, только для готовых фраз).
+async function hear(pcm, best = false) {
   if (pcm.length < RATE * BYTES * 0.3) return "";
   const d = dbs(pcm, 0);
   if (Math.max(...d) < Math.max(quiet(d), -45)) return ""; // тишина: whisper на ней выдумывает «Продолжение следует»
   const form = new FormData();
   form.append("file", new Blob([wav(pcm)], { type: "audio/wav" }), "a.wav");
   form.append("response_format", "text");
-  if (done) form.append("prompt", done.slice(-200));
+  form.append("prompt", join(HINT, done.slice(-200)));
+  if (best) form.append("beam_size", "5");
   const r = await fetch(`http://127.0.0.1:${port}/inference`, { method: "POST", body: form });
-  return (await r.text()).replace(/\[[^\]]*\]/g, "").replace(/\s+/g, " ").trim();
+  const t = (await r.text()).replace(/\[[^\]]*\]/g, "").replace(/\s+/g, " ").trim();
+  // whisper то берёт всю фразу в «», то нет — от этого прыгал весь текст
+  return fix(/^«[^«»]*»[.!?…]?$/.test(t) ? t.replace(/^«|»(?=[.!?…]?$)/g, "") : t);
+}
+// Частые промахи по терминам, которые подсказка не всегда исправляет.
+const FIXES = [[/\b(Clod|Clode|Claud|Klod)\b/g, "Claude"], [/(^|[^\p{L}])Клоу?д(а|у|ом|е)?(?![\p{L}])/gu, "$1Claude"],
+  [/\b(Herber|Herder|Herd-r|Hurdr)\b/g, "Herdr"], [/\bJiro\b/g, "Jira"]];
+const fix = (t) => FIXES.reduce((s, [re, to]) => s.replace(re, to), t);
+// Внутри текущей фразы слово закрепляется, когда два прохода подряд прочли его одинаково (LocalAgreement из
+// whisper_streaming): дальше меняется только незакреплённый хвост.
+let stable = [], prevWords = [];
+const norm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+const same = (a, b) => a.length === b.length && a.every((w, i) => norm(w) === norm(b[i]));
+function agree(text) {
+  const cur = text ? text.split(" ") : [];
+  const n = stable.length;
+  const fits = same(cur.slice(0, n), stable);
+  if (fits) {
+    let i = n;
+    // последнее слово не закреплять: оно может быть оборвано на полуслове
+    while (i < cur.length - 1 && i < prevWords.length && norm(cur[i]) === norm(prevWords[i])) i++;
+    stable = [...stable, ...cur.slice(n, i)];
+  }
+  prevWords = cur;
+  return [...stable, ...cur.slice(fits ? stable.length : Math.min(n, cur.length))].join(" ");
+}
+// Фраза готова: закреплённое не трогаем, если лучевой проход начинается так же; иначе берём его целиком.
+function settle(text) {
+  const cur = text ? text.split(" ") : [];
+  const out = same(cur.slice(0, stable.length), stable) ? [...stable, ...cur.slice(stable.length)].join(" ") : text;
+  stable = []; prevWords = [];
+  return out;
 }
 
 // Громкость для волны под полем ввода: раз в 80 мс громкость последних 50 мс записи, последние 48 значений 0..1 в <base>.lvl.
@@ -119,9 +160,10 @@ let last = 0, from = 0;
 async function pass(final) {
   const pcm = read();
   if (!pcm) return;
-  for (let c; !final && (c = cut(pcm, from)); from = c) done = join(done, await hear(pcm.subarray(from, c)));
+  for (let c; !final && (c = cut(pcm, from)); from = c) done = join(done, settle(await hear(pcm.subarray(from, c), true)));
   last = pcm.length;
-  put("txt", join(done, await hear(pcm.subarray(from))));
+  if (final) { done = join(done, settle(await hear(pcm.subarray(from), true))); put("txt", done); return; }
+  put("txt", join(done, agree(await hear(pcm.subarray(from)))));
 }
 while (!fs.existsSync(`${base}.stop`)) {
   if (mic.exitCode !== null) { if (!last) await end(micErr.trim() ? "Нет записи: разреши Herdr микрофон в настройках macOS" : "Запись оборвалась"); break; }
