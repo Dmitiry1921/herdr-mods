@@ -874,7 +874,8 @@ export default class YggSidebar extends View {
   project(key, title, ss, conf, group, tabTerms, ps, kids, t) {
     const s = ss.find((x) => !x.machine) ?? ss[0];
     const folded = !this.popup && this.folded.has(key);
-    const all = ss.flatMap((u) => u.items).filter((i) => !this.pins.has(`s:${i.tab.id}`));
+    // ждущая тебя сессия на это время переезжает в блок «Ждут тебя» наверху; ответил — возвращается сюда
+    const all = ss.flatMap((u) => u.items).filter((i) => !this.pins.has(`s:${i.tab.id}`) && !this.waitingIds?.has(i.tab.id));
     // Свой порядок, если его задали перетаскиванием; иначе в порядке появления вкладок.
     const items = byOrder(all, this.sorder[key] ?? [], (i) => i.tab.id);
     if (!this.sorder[key]?.length) this.sorder[key] = items.map((i) => i.tab.id);
@@ -1014,20 +1015,6 @@ export default class YggSidebar extends View {
     return Date.now() - (this.attnPing ?? 0) < 3600 ? dot.loop("opacity", { from: 0.35, to: 1, period: 1200 }) : dot;
   }
 
-  // Строка над проектами: «Ждёт тебя: …» — сразу видно, где нужно твоё действие; клик — туда.
-  attnBar(list, t) {
-    if (!list.length) return null;
-    const name = (x) => `${this.cfg.projects?.[x.s.name]?.alias ?? x.s.name} · ${this.tabName(x.tab, x.info)}`;
-    const label = list.length === 1 ? `Ждёт тебя: ${name(list[0])}` : `Ждут тебя: ${list.length} — ${name(list[0])}`;
-    return h_flex().id("attn-bar").mx(8).mt(6).h(30).px(10).gap(8).flex_none().items_center().rounded(8).cursor_pointer()
-      .bg(`${C.blocked}1f`).border_1().border_color(`${C.blocked}59`).hover((st) => st.bg(`${C.blocked}33`))
-      .tooltip(`Ждут твоего действия:\n${list.map(name).join("\n")}\nКлик — открыть${list.length > 1 ? " следующую" : ""}`)
-      .on_click(() => this.openWaiting(list))
-      .child(this.attnDot())
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(label))
-      .when(list.length > 1, (el) => el.child(div().flex_none().text_size(11).text_color(t.muted).child(`${list.length}`)));
-  }
-
   rail(sections, tabTerms, ps, kids, t) {
     // Встроенный workspace-chrome сворачивает в 76 под светофор macOS; рельсу хватает 52 (ячейка 36 + поля),
     // светофор ygg-tabs обходит отступом слева.
@@ -1105,6 +1092,7 @@ export default class YggSidebar extends View {
     } });
     for (const u of sp) for (const i of u.items) i.info = infoOf.get(i.tab.id);
     if (!this.menu && !this.smenu && !this.popup) this.waitingNow = this.waiting(sp);
+    this.waitingIds = new Set((this.waitingNow ?? []).map((x) => x.tab.id));
     if (!this.menu && !this.smenu && !this.popup) this.sweep(sp);
     // Проекты без открытых пространств — для окна новой сессии (ygg-new), только когда их состав поменялся.
     if (!this.menu && !this.smenu && !this.popup) {
@@ -1126,7 +1114,7 @@ export default class YggSidebar extends View {
     const sections = groups.map((g) => ({ g, list: rows.filter((r) => r.group === g)
       .sort((a, b) => Number(this.pins.has(`p:${b.s.name}`)) - Number(this.pins.has(`p:${a.s.name}`))) })).filter((x) => x.list.length);
     const pinned = [];
-    for (const u of sp) for (const i of u.items) if (this.pins.has(`s:${i.tab.id}`)) pinned.push(i);
+    for (const u of sp) for (const i of u.items) if (this.pins.has(`s:${i.tab.id}`) && !this.waitingIds?.has(i.tab.id)) pinned.push(i);
     const pinnedSorted = byOrder(pinned, this.sorder.__pins ?? [], (i) => i.tab.id);
     if (this.menu) return this.menuView(rows, t);
     if (this.smenu) return this.sessionMenu(rows, tabTerms, ps, kids, t);
@@ -1186,9 +1174,13 @@ export default class YggSidebar extends View {
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       // Ни одного заголовка (проектов ещё нет) — кнопке негде встать, она отдельной строкой.
       .when(!pinnedSorted.length && !sections.length, (el) => el.child(h_flex().px(8).pt(6).justify_end().flex_none().child(addProject)))
-      .when(Boolean(this.waitingNow?.length), (el) => el.child(this.attnBar(this.waitingNow, t)))
       .child(thin("ygg-list", v_flex().id("ygg-list").w_full().px(8).pb(14)
         .on_mouse_up("left", (_e, cx) => { if (this.drag) { this.drag = null; this.over = null; cx.notify(); } })
+        // Ждут тебя — первым блоком: строки сессий как у закреплённых (справа проект), жёлтая точка у заголовка
+        .when(Boolean(this.waitingNow?.length), (el) => el.child(h_flex().id("hdr-attn").h(26).px(8).pt(10).gap(6).flex_none().items_center()
+            .text_size(11).text_color(C.blocked).tooltip("Сессии ждут твоего ответа или решения. Ответишь — вернутся в свой проект")
+            .child(this.attnDot(7)).child("ЖДУТ ТЕБЯ").child(div().flex_1()).child(div().text_color(t.dim).child(String(this.waitingNow.length))))
+          .children(this.waitingNow.map(({ s, tab, info }) => this.sessionNode(s, tab, info, false, t, true))))
         .when(pinnedSorted.length > 0, (el) => el.child(header("Закреплённое"))
           .children(pinnedSorted.map(({ s, tab, info }) => this.sessionNode(s, tab, info, false, t, true))))
         .children(sections.flatMap(({ g, list }) => [
