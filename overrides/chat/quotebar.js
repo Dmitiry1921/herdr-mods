@@ -36,8 +36,8 @@ export class QuoteBar {
     cx.spawn(async (cx) => { await cx.sleep(30); this.input.focus(); if (p.dictate) this.dictate(cx); });
   }
 
+  // Черновик стирает чат, когда забрал ответ (main.js takeQuote): не забрал — текст остаётся, «Продолжить ответ» вернёт.
   send(reply) {
-    saveDraft(this.p, "");
     setShared("ygg.quoteCmd", { chat: this.p.chat, text: this.p.text, reply, n: Date.now() });
     closeOverlay(props()?.overlay);
   }

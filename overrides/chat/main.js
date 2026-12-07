@@ -375,6 +375,8 @@ export default class HerdrChat extends View {
   }
 
   tick(cx) {
+    // ygg: ответ из окошка цитаты — и здесь, а не только в отрисовке: без перерисовки он не доходил до поля ввода
+    this.takeQuote(cx);
     if (!this.peekMode && !this.findPlace()) this.lookupPlace(cx);
     this.applyZoom();
     if (this.store.loaded && !this.sub) this.renameTab();
@@ -1750,6 +1752,9 @@ export default class HerdrChat extends View {
     const cmd = shared("ygg.quoteCmd");
     if (!cmd || cmd.chat !== this.chat || cmd.n === this.lastQuote || cmd.n < (this.bornAt ??= Date.now())) return;
     this.lastQuote = cmd.n;
+    // ответ забран — черновик окошка цитаты больше не нужен (quotebar.js draftKey)
+    const drafts = { ...(shared("ygg.quoteDrafts") ?? {}) };
+    if (delete drafts[`${cmd.chat}:${String(cmd.text ?? "").slice(0, 300)}`]) setShared("ygg.quoteDrafts", drafts);
     cx.spawn(async (cx) => {
       this.quote(cmd.text, cx, true, cmd.reply);
       cx.notify();
