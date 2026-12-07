@@ -135,7 +135,7 @@ export default class YggPanel extends View {
     this.busy = true;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-panel/collect.mjs`, a.term, a.cwd, a.kind, "", a.sid, a.machine], { timeout: 10000 });
+        const r = await exec("env", [`HERDR_APP_HOME=${appHome()}`, "sh", "-c", RUN, `${appHome()}/mods/ygg-panel/collect.mjs`, a.term, a.cwd, a.kind, "", a.sid, a.machine], { timeout: 10000 });
         const d = JSON.parse(r.stdout || "null");
         // Пустой ответ (таймаут, сбой) не стирает панель, а метки времени `at` не считаются изменением:
         // иначе панель перерисовывалась каждые 5 с и при пустом ответе теряла прокрутку.
@@ -293,9 +293,12 @@ export default class YggPanel extends View {
 
   limitRows(d, t) {
     const L = d.limits ?? {}, rows = [];
-    rows.push(this.agentHead("claude", L.claude?.plan, t));
-    if (L.claude?.rows?.length) for (const r of L.claude.rows) rows.push(this.limit(r, t, BRAND.claude));
-    else rows.push(this.row(null, "считается", null, t, "Лимиты Claude приходят с ходом Claude Code, раз в 15 минут"));
+    for (const account of [L.claude, ...(L.claudeProfiles ?? [])]) {
+      const label = [L.claudeProfiles?.length ? account?.name : null, account?.plan].filter(Boolean).join(" · ");
+      rows.push(this.agentHead("claude", label, t));
+      if (account?.rows?.length) for (const r of account.rows) rows.push(this.limit(r, t, BRAND.claude));
+      else rows.push(this.row(null, account?.status ?? "Лимиты загружаются", null, t, "Лимиты Claude приходят с ходом Claude Code, раз в 15 минут"));
+    }
     rows.push(this.agentHead("codex", L.codex?.plan, t));
     if (L.codex?.rows?.length) for (const r of L.codex.rows) rows.push(this.limit(r, t, BRAND.codex));
     else rows.push(this.row(null, "нет данных", null, t));

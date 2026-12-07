@@ -8,10 +8,11 @@ import path from "node:path";
 import os from "node:os";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { claudeEnvArgs, parseProfiles, profileForSession, profilePath, profilesFile, PRIMARY } from "../ygg-settings/claude-profiles.mjs";
 
 const [, , term = "", argCwd = "", argKind = "", action = "", argSid = "", machine = ""] = process.argv;
 const HOME = os.homedir();
-const APP = path.join(HOME, ".config/herdr-app");
+const APP = process.env.HERDR_APP_HOME ?? path.join(HOME, ".config/herdr-app");
 const DATA = path.join(APP, "data/ygg-panel");
 // LiteLLM: свой шлюз у каждого, настройки вне репозитория в data/ygg-panel/litellm.json:
 // { "base_url": "https://…", "budget": 10, "period": "неделю", "keychain": "<служба в Keychain>", "model": "<самая дешёвая модель>" }.
@@ -37,7 +38,16 @@ const lastJSON = (lines, test) => {
   return null;
 };
 const PATHS = `${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:${process.env.PATH}`;
-const sh = (cmd, args, timeout = 3000) => { try { return execFileSync(cmd, args, { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, PATH: PATHS } }).trim(); } catch { return ""; } };
+const sh = (cmd, args, timeout = 3000, allowFailure = false) => {
+  try {
+    return execFileSync(cmd, args, { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, PATH: PATHS } }).trim();
+  } catch (e) { return allowFailure ? e.stdout?.trim() ?? "" : ""; }
+};
+const claude = (profile, args, timeout, allowFailure) => sh("/usr/bin/env", [
+  ...(profile ? claudeEnvArgs(APP, profile) : []),
+  readJSON(path.join(APP, "mods/chat/config.json"))?.claude || "claude", ...args,
+], timeout, allowFailure);
+const claudeCache = (id) => path.join(DATA, id ? `claude-status-${id}.json` : "claude-status.json");
 // Git папки сессии; у сессии на сервере — там же, через hc exec.
 const git = (cwd, args) => (machine ? sh("hc", ["exec", "--on", machine, "git", "-C", cwd, ...args], 6000) : sh("git", ["-C", cwd, ...args]));
 const fresh = (p, ms) => { try { return Date.now() - fs.statSync(p).mtimeMs < ms; } catch { return false; } };
@@ -64,7 +74,7 @@ if (action === "bg-codex-context") {
 if (action === "bg-context") {
   // /context Claude без вызова модели: те же категории, что в окне контекста Claude.
   const [sid, dir, out] = [argSid, argCwd, path.join(DATA, `ctx-${argSid}.json`)];
-  const raw = sh("claude", ["-p", "/context", "--resume", sid, "--no-session-persistence", "--output-format", "json"], 60000);
+  const raw = claude(term, ["-p", "/context", "--resume", sid, "--no-session-persistence", "--output-format", "json"], 60000);
   try {
     const text = JSON.parse(raw.slice(raw.indexOf("{"))).result ?? "";
     const head = text.match(/\*\*Tokens:\*\*\s*([\d.]+k?)\s*\/\s*([\d.]+[km]?)/i);
@@ -80,13 +90,28 @@ if (action === "bg-context") {
   process.exit(0);
 }
 if (action === "bg-claude-limits") {
+  const file = claudeCache(argSid);
+  let auth;
+  try { auth = JSON.parse(claude(argSid, ["auth", "status"], 6000, true)); } catch {}
+  if (argSid && (!auth?.loggedIn || auth.authMethod !== "claude.ai" || auth.apiProvider !== "firstParty")) {
+    writeJSON(`${file}.miss`, { status: auth ? "Нужен вход Claude Code" : "Нет данных" });
+    process.exit(0);
+  }
   // Лимиты Claude: каждый ход Claude Code присылает rate_limit_event; самый дешёвый ход (Haiku, без
   // инструментов и настроек, ~3,5k токенов) раз в 15 минут.
-  const raw = sh("claude", ["-p", "ok", "--model", "haiku", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--setting-sources", ""], 90000);
+  const raw = claude(argSid, ["-p", "ok", "--model", "haiku", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--setting-sources", ""], 90000, true);
   const ev = raw.split("\n").filter((l) => l.includes('"rate_limit_event"')).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean).at(-1);
-  const w = ev?.rate_limit_info?.unifiedWindows;
-  if (w) writeJSON(path.join(DATA, "claude-status.json"), { rate_limits: Object.fromEntries(Object.entries(w).map(([k, v]) => [k, { used_percentage: Math.round((v.utilization ?? 0) * 100), resets_at: v.resetsAt }])) });
-  else writeJSON(path.join(DATA, "claude-status.json.miss"), { at: Date.now() });
+  const info = ev?.rate_limit_info;
+  const windows = { ...info?.unifiedWindows };
+  if (info?.status === "rejected" && info.rateLimitType && info.resetsAt && !windows[info.rateLimitType]) {
+    windows[info.rateLimitType] = { utilization: 1, resetsAt: info.resetsAt };
+  }
+  const rates = Object.entries(windows).filter(([, v]) => Number.isFinite(v?.utilization));
+  if (rates.length) {
+    writeJSON(file, { plan: auth?.subscriptionType, rate_limits: Object.fromEntries(rates.map(([k, v]) =>
+      [k, { used_percentage: Math.round(v.utilization * 100), resets_at: v.resetsAt }])) });
+    fs.rmSync(`${file}.miss`, { force: true });
+  } else writeJSON(`${file}.miss`, { status: "Нет данных" });
   process.exit(0);
 }
 if (action === "bg-codex-limits") {
@@ -174,24 +199,35 @@ const resetText = (sec) => {
 const windowLabel = (min) => (min <= 300 ? "5 часов" : min >= 10080 ? "Неделя" : `${Math.round(min / 60)} ч`);
 
 function readLimits() {
-  const limits = { claude: null, codex: null };
-  // Claude: снимок статусной строки, пишет data/ygg-panel/statusline.sh.
-  const CS = path.join(DATA, "claude-status.json");
-  if (!fresh(CS, 900000) && !fresh(`${CS}.miss`, 900000) && !fresh(`${CS}.lock`, 120000)) { writeJSON(`${CS}.lock`, {}); later("", "", "", "bg-claude-limits"); }
-  const cs = readJSON(CS);
-  if (cs?.rate_limits) {
+  const limits = { claude: null, claudeProfiles: [], codex: null };
+  let profiles;
+  try { profiles = parseProfiles(fs.readFileSync(profilesFile(APP), "utf8")); } catch { profiles = [PRIMARY]; }
+  for (const profile of profiles) {
+    const CS = claudeCache(profile.id), miss = readJSON(`${CS}.miss`);
+    const signedOut = miss?.status === "Нужен вход Claude Code";
+    if (!fresh(CS, 900000) && !fresh(`${CS}.miss`, signedOut ? 30000 : 900000)) {
+      fs.mkdirSync(DATA, { recursive: true });
+      const lock = `${CS}.lock`;
+      try {
+        if (!fresh(lock, 120000)) fs.rmSync(lock, { force: true });
+        fs.writeFileSync(lock, "", { flag: "wx" });
+        later("", "", "", "bg-claude-limits", profile.id);
+      } catch {}
+    }
+    const cs = signedOut ? null : readJSON(CS);
     const MODEL = (k) => k.replace(/^seven_day_?/, "").replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
-    limits.claude = {
-      plan: cs.plan || "",
-      at: fs.statSync(path.join(DATA, "claude-status.json")).mtimeMs,
-      rows: Object.entries(cs.rate_limits).filter(([, w]) => w && typeof w === "object").map(([k, w]) => {
+    const entry = {
+      ...profile, plan: cs?.plan || "", status: miss?.status ?? "Лимиты загружаются",
+      rows: Object.entries(cs?.rate_limits ?? {}).filter(([, w]) => w && typeof w === "object").map(([k, w]) => {
         const pct = w.used_percentage ?? w.utilization ?? w.used_percent ?? 0;
         const reset = w.resets_at ? (typeof w.resets_at === "number" ? w.resets_at : Date.parse(w.resets_at) / 1000) : 0;
         const label = k === "five_hour" ? "5 часов" : k === "seven_day" ? "Неделя · все модели" : k.startsWith("seven_day") ? `Неделя · ${MODEL(k)}` : k;
         return { label, key: k === "five_hour" ? "5h" : "W", main: k === "five_hour" || k === "seven_day", minutes: k === "five_hour" ? 300 : 10080, resetAt: reset,
-          pct: reset && reset * 1000 < Date.now() ? 0 : Math.round(pct), reset: resetText(reset) };
-      }),
+          pct: Math.round(pct), reset: resetText(reset) };
+      }).filter((w) => !w.resetAt || w.resetAt * 1000 > Date.now()),
     };
+    if (profile.id) limits.claudeProfiles.push(entry);
+    else limits.claude = entry;
   }
 
   // Codex: последнее событие token_count с rate_limits в свежих rollout-файлах.
@@ -253,6 +289,7 @@ if (!sessionFile && agent === "claude" && cwd) {
     if (f) sessionFile = path.join(dir, f.x);
   } catch {}
 }
+const claudeProfile = !machine && agent === "claude" ? profileForSession(APP, sessionFile) : "";
 
 // 2. Git.
 const repo = cwd ? { folder: path.basename(cwd), parent: path.basename(path.dirname(cwd)), branch: git(cwd, ["branch", "--show-current"]) } : null;
@@ -335,7 +372,7 @@ if (agent === "claude" && sid && !machine) {
   const f = path.join(DATA, `ctx-${sid}.json`), c = readJSON(f);
   const moved = (() => { try { return fs.statSync(sessionFile ?? "").mtimeMs > (c?.at ?? 0); } catch { return !c; } })();
   breakdown = c;
-  if ((!c || (moved && !fresh(f, 60000))) && !fresh(`${f}.lock`, 30000)) { writeJSON(`${f}.lock`, {}); later("", cwd ?? HOME, "", "bg-context", sid); }
+  if ((!c || (moved && !fresh(f, 60000))) && !fresh(`${f}.lock`, 30000)) { writeJSON(`${f}.lock`, {}); later(claudeProfile, cwd ?? HOME, "", "bg-context", sid); }
   if (c?.used && c.window && !context?.exact) context = { used: c.used, window: c.window };
 }
 
@@ -391,9 +428,10 @@ if (agent === "codex") {
     else if (section && /^enabled\s*=\s*false/.test(line)) section.on = false;
   }
 } else if (agent === "claude") {
-  const s = readJSON(path.join(HOME, ".claude/settings.json"));
+  const config = claudeProfile ? profilePath(APP, claudeProfile) : path.join(HOME, ".claude");
+  const s = readJSON(path.join(config, "settings.json"));
   for (const [k, v] of Object.entries(s?.enabledPlugins || {})) connectors.push({ kind: "plugin", name: k.split("@")[0], on: !!v });
-  const mcp = { ...(readJSON(path.join(HOME, ".claude.json"))?.mcpServers || {}), ...(cwd ? readJSON(path.join(cwd, ".mcp.json"))?.mcpServers || {} : {}) };
+  const mcp = { ...(readJSON(claudeProfile ? path.join(config, ".claude.json") : path.join(HOME, ".claude.json"))?.mcpServers || {}), ...(cwd ? readJSON(path.join(cwd, ".mcp.json"))?.mcpServers || {} : {}) };
   for (const k of Object.keys(mcp)) connectors.push({ kind: "mcp", name: k, on: true });
 }
 for (const c of connectors) Object.assign(c, icon(c.name));

@@ -3,7 +3,10 @@
 // Группы: добавить, убрать. Пишет в тот же projects.json, панель подхватывает его сама за пару секунд.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { spaces, theme, home, appHome, readTextFile, writeTextFile, props, closeOverlay, run, updates } from "herdr";
+import { spaces, theme, home, appHome, readTextFile, writeTextFile, props, closeOverlay, run, updates, hc } from "herdr";
+import { randomBytes } from "crypto";
+import * as fs from "fs/promises";
+import { PRIMARY, claudeEnvArgs, parseProfiles, profilePath, profilesFile } from "./claude-profiles.mjs";
 
 // Прокрутка с тонким полупрозрачным ползунком (2 px). Ширину встроенной полосы gpui задать не даёт, а смещение не отдаёт,
 // поэтому прокрутка своя, как в ленте чата: колесо и трекпад двигают содержимое, ползунок рисуется по тем же числам.
@@ -57,7 +60,12 @@ export default class Settings extends View {
     this.input = InputState.new({ placeholder: "Название" });
     this.input.on("submit", (_e, cx) => this.commit(cx));
     this.input.on("blur", (_e, cx) => this.commit(cx));
+    this.claudeProfiles = [PRIMARY];
+    this.claudeName = InputState.new({ placeholder: "Название аккаунта, например «Личный»" });
+    this.claudeName.on("submit", (_e, cx) => this.addClaude(cx));
+    this.claudeName.on("change", (_e, cx) => cx.notify());
     cx.spawn(async (cx) => {
+      try { this.claudeProfiles = parseProfiles(await readTextFile(profilesFile(appHome()))); } catch {}
       try { this.cfg = { groups: [], projects: {}, ...JSON.parse((await readTextFile(CONFIG())) ?? "{}") }; } catch {}
       try { this.known = JSON.parse((await readTextFile(KNOWN())) ?? "{}") ?? {}; } catch {}
       try { this.chat = JSON.parse((await readTextFile(CHAT())) ?? "{}") ?? {}; } catch {}
@@ -69,6 +77,47 @@ export default class Settings extends View {
       for (const a of Object.keys(AGENTS)) { try { this.models[a] = JSON.parse((await readTextFile(MODELS(a))) ?? "[]") ?? []; } catch {} }
       if (this.newGroupFor) this.edit("+group", "", cx);
       cx.notify();
+    });
+  }
+
+  addClaude(cx, existing = null) {
+    const name = this.claudeName.value().trim().slice(0, 40);
+    if (this.claudeBusy || (!existing && !name)) return;
+    this.claudeBusy = true;
+    this.claudeError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const app = appHome(), file = profilesFile(app);
+        let profile = existing;
+        if (!profile) {
+          await fs.mkdir(`${app}/data/ygg-settings`, { recursive: true });
+          const raw = await readTextFile(file).catch(() => null);
+          const profiles = parseProfiles(raw);
+          if (profiles.some((p) => p.name.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new Error("Аккаунт с таким названием уже есть");
+          profile = { id: randomBytes(8).toString("hex"), name };
+          profiles.push(profile);
+          await writeTextFile(file, `${JSON.stringify(profiles.slice(1), null, 2)}\n`, raw);
+          this.claudeProfiles = profiles;
+          this.claudeName.set_value("");
+        }
+        await fs.mkdir(profilePath(app, profile.id), { recursive: true, mode: 0o700 });
+        const cfg = JSON.parse((await readTextFile(`${app}/mods/chat/config.json`).catch(() => null)) ?? "{}");
+        const cache = `${app}/data/ygg-panel/claude-status-${profile.id}.json`;
+        const result = await hc(["run", "--bg", "--json", "--no-parent", "--cwd", home(), "--name", `claude-login-${profile.id}`, "--",
+          "/usr/bin/env", ...claudeEnvArgs(app, profile.id), "sh", "-c",
+          'export PATH="$HOME/.local/bin:$PATH"; "$@" && rm -f "$0" "$0.miss" "$0.lock"',
+          cache, cfg.claude || "claude", "auth", "login", "--claudeai"]);
+        if (result.code !== 0) throw new Error(result.stderr.trim() || "Не удалось открыть терминал Claude Code");
+        const { address } = JSON.parse(result.stdout);
+        closeOverlay(props().overlay);
+        run("terminal.peek", { terminal: address });
+      } catch (e) {
+        this.claudeError = e.message;
+      } finally {
+        this.claudeBusy = false;
+        cx.notify();
+      }
     });
   }
 
@@ -279,6 +328,16 @@ export default class Settings extends View {
           .when(Boolean(updates()?.app?.ready), (el) => el.child(div().size(6).rounded_full().bg(t.accent))))
         .child(btn("close", svg("mods/pane/close.svg").size(13).text_color(t.muted), "Закрыть", () => close())))
       .child(thin("projects", v_flex().id("projects").w_full().px(8).pb(8)
+        .child(v_flex().px(8).pt(12).pb(8).gap(6)
+          .child(div().text_size(11).text_color(t.dim).child("АККАУНТЫ CLAUDE CODE"))
+          .children(this.claudeProfiles.map((p) => h_flex().gap(8).items_center()
+            .child(image(`${ICONS}/claude.svg`).size(14))
+            .child(div().flex_1().child(p.name))
+            .when(Boolean(p.id), (el) => el.child(chip(`login-${p.id}`, "Войти", "Открыть вход в Claude Code", (cx) => this.addClaude(cx, p))))))
+          .child(h_flex().gap(8).items_center()
+            .child(div().flex_1().child(Input.new(this.claudeName).w_full()))
+            .child(chip("add-claude", this.claudeBusy ? "Открываю…" : "Добавить и войти", "Открыть штатный вход Claude Code", (cx) => this.addClaude(cx))))
+          .when(Boolean(this.claudeError), (el) => el.child(div().text_color(t.ansi1 ?? t.muted).child(this.claudeError))))
         .children(models)
         .children(sections.filter((x) => x.items.length || x.g !== NO_GROUP).flatMap(({ g, items }) => [header(g, items.length), ...items.map(row)])), true))
       .child(h_flex().px(16).py(10).gap(10).items_center().border_t(1).border_color(t.border)

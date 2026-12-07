@@ -2,7 +2,7 @@
 // Вместо встроенного workspace-status: «This computer · N agents» убраны, подсказка палитры осталась.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, run, window, keys, appHome, exec, openOverlay, updates } from "herdr";
+import { theme, run, window, keys, appHome, exec, openOverlay, updates, checking } from "herdr";
 
 const YELLOW = "#f5cd47";
 const alpha = (c, a) => (typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c + Math.round(a * 255).toString(16).padStart(2, "0") : c);
@@ -22,6 +22,7 @@ export default class YggStatus extends View {
     this.limits = null;
     this.upd = null; // {behind, log} — новые версии модов на GitHub
     this.updating = false;
+    if (checking()) return;
     this.fetch(cx);
     cx.timer.every(30000, (cx) => this.fetch(cx));
     this.check(cx);
@@ -55,7 +56,7 @@ export default class YggStatus extends View {
   fetch(cx) {
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-panel/collect.mjs`, "", "", "", "limits"], { timeout: 15000 });
+        const r = await exec("env", [`HERDR_APP_HOME=${appHome()}`, "sh", "-c", RUN, `${appHome()}/mods/ygg-panel/collect.mjs`, "", "", "", "limits"], { timeout: 15000 });
         const l = JSON.parse(r.stdout || "null");
         const key = (x) => JSON.stringify(x, (k, v) => (k === "at" ? undefined : v));
         if (l && key(l) !== key(this.limits)) { this.limits = l; cx.notify(); }
@@ -74,7 +75,7 @@ export default class YggStatus extends View {
   // Полоска: заливка — израсходовано; белая засечка — сколько ушло бы к этому моменту при ровной трате до сброса.
   // Заливка нейтральная (агента различает цветной логотип), жёлтая — правее засечки больше чем на 15 пунктов или от 90%:
   // при таком темпе до сброса не хватит.
-  meter(kind, r, t) {
+  meter(id, name, r, t) {
     const pace = r.resetAt && r.minutes ? Math.min(100, Math.max(0, 100 - ((r.resetAt * 1000 - Date.now()) / 60000 / r.minutes) * 100)) : null;
     const hot = r.pct >= 90 || (pace != null && r.pct - pace > 15);
     const color = hot ? YELLOW : t.muted;
@@ -82,10 +83,10 @@ export default class YggStatus extends View {
     const track = div().relative().w(W).h(4).rounded(2).bg(t.border)
       .child(div().absolute().left(0).top(0).h(4).rounded(2).w((W * Math.min(r.pct, 100)) / 100).bg(color))
       .when(pace != null, (el) => el.child(div().absolute().top(-3).h(10).w(1.5).left(Math.min(W - 1.5, (W * pace) / 100)).bg(t.foreground)));
-    const tip = `${NAME[kind]}, ${r.key === "5h" ? "5 часов" : r.key === "W" ? "неделя" : r.label}: израсходовано ${r.pct}%`
+    const tip = `${name}, ${r.key === "5h" ? "5 часов" : r.key === "W" ? "неделя" : r.label}: израсходовано ${r.pct}%`
       + (pace != null ? `, по ровному темпу было бы ${Math.round(pace)}%` : "")
       + (r.resetAt ? `. Сброс ${when(r.resetAt)}` : "") + (r.note ? `, осталось ${r.note}` : "") + (r.hint ? `. ${r.hint}` : "") + ". Клик — лимиты в панели";
-    return h_flex().id(`lim-${kind}-${r.key}`).gap(5).items_center().cursor_pointer().tooltip(tip).on_click(() => this.open())
+    return h_flex().id(`lim-${id}-${r.key}`).gap(5).items_center().cursor_pointer().tooltip(tip).on_click(() => this.open())
       .child(div().text_size(11).text_color(t.muted).child(r.key))
       .child(track)
       .child(div().text_color(hot ? YELLOW : t.foreground).child(`${r.pct}%`))
@@ -95,19 +96,28 @@ export default class YggStatus extends View {
 
   open() { run("layout.show", { id: "panel" }); run("layout.select", { stack: "panel-body", child: "summary" }); }
 
-  agent(kind, L, t) {
+  agent(kind, L, t, showName = false) {
     const rows = (L?.rows ?? []).filter((r) => r.main);
-    if (!rows.length && L?.credits == null) return null;
+    if (!rows.length && L?.credits == null && !showName) return null;
+    const id = L?.id ? `${kind}-${L.id}` : kind;
+    const name = showName ? [NAME[kind], L?.name, L?.plan].filter(Boolean).join(" · ") : NAME[kind];
     return h_flex().gap(10).items_center()
       .child(image(`mods/ygg-sidebar/icons/${kind === "deepseek" ? "deepseek-badge" : kind}.svg`).size(12))
-      .children(rows.map((r) => this.meter(kind, r, t)))
+      .when(showName, (el) => el.child(div().id(`limit-name-${id}`).max_w(82).truncate().tooltip(name).child(L?.name)))
+      .when(showName && !rows.length, (el) => el.child(div().id(`limit-miss-${id}`).text_color(t.dim).tooltip(L?.status ?? "Нет данных").child("—")))
+      .children(rows.map((r) => this.meter(id, name, r, t)))
       .when(L?.credits != null, (el) => el.child(h_flex().id(`credits-${kind}`).gap(4).items_center().tooltip(`Кредиты ${NAME[kind]}: ${L.credits}`)
         .child(svg("mods/ygg-status/icons/coins.svg").size(13).text_color(YELLOW)).child(div().text_color(t.foreground).child(String(L.credits)))));
   }
 
   render() {
     const t = theme(), L = this.limits ?? {};
-    const groups = ["claude", "codex", "deepseek"].map((k) => this.agent(k, L[k], t)).filter(Boolean);
+    const profiles = L.claudeProfiles ?? [];
+    const groups = [
+      this.agent("claude", L.claude, t, profiles.length > 0),
+      ...profiles.map((profile) => this.agent("claude", profile, t, true)),
+      ...["codex", "deepseek"].map((k) => this.agent(k, L[k], t)),
+    ].filter(Boolean);
     const sep = () => div().w(1).h(14).bg(t.border);
     // Настройки — одна шестерёнка слева: в окне и Herdr, и добавить машину. Точка — готово обновление Herdr.
     const gear = h_flex().id("settings").relative().size(22).items_center().justify_center().rounded(5).cursor_pointer()

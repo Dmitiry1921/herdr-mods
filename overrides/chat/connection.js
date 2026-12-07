@@ -2,6 +2,7 @@ import { appHome, hc, home, readTextFile, terminals } from "herdr";
 import { exists } from "fs/promises";
 import { openLink } from "./transport.js";
 import { DEFAULT_PROVIDER, MOD, message } from "./util.js";
+import { CLAUDE_AUTH_ENV, claudeEnvArgs, profileForSession } from "./claude-profiles.mjs";
 
 export const stateDir = () => `${appHome()}/data/herdr-chat`;
 export const registryPath = (chat) => `${stateDir()}/chats/${chat}.json`;
@@ -240,6 +241,10 @@ export class Connection {
         if (alt && alt !== session && await exists(alt)) { session = alt; break; }
       }
     }
+    const profile = provider === "claude" && !this.o.remote ? this.o.claudeProfile || profileForSession(appHome(), session) : "";
+    if (profile) {
+      for (const key of [...CLAUDE_AUTH_ENV, "CLAUDE_CONFIG_DIR"]) delete env[key];
+    }
     const args = [
       // No --name: the registry and the herdr-chat.chat label identify it, and
       // Herdr's toasts then show the title the host sets (OSC 0). No herdr.*
@@ -249,7 +254,7 @@ export class Connection {
       // A remote chat's folder is that machine's: the host itself starts in this machine's home.
       "run", "--bg", "--json", "--keep", "--no-parent", "--cwd", this.o.remote ? home() : this.o.cwd,
       "--label", `herdr-chat.chat=${this.o.chat}`, "--label", "herdr-chat.role=host",
-      "--", "/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`),
+      "--", "/usr/bin/env", ...(profile ? claudeEnvArgs(appHome(), profile) : []), ...Object.entries(env).map(([k, v]) => `${k}=${v}`),
       host, "serve", "--chat", this.o.chat, "--cwd", this.o.cwd, "--state-dir", stateDir(), "--app-home", appHome(), "--provider", provider,
       ...(session ? ["--session", session] : []),
       ...(this.o.remote ? ["--remote", this.o.remote] : []),
