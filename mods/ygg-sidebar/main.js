@@ -205,7 +205,7 @@ export default class YggSidebar extends View {
     const known = new Set([...(d.mac?.known ?? []).flatMap((k) => (typeof k === "string" ? [k] : this.openChats?.has(k.chat) ? [k.id] : [])), ...taken, ...[...(this.chatIds ?? [])].filter(([c]) => this.openChats?.has(c)).map(([, id]) => id)]);
     const out = [], seen = new Set();
     for (const sp of ss) for (const e of sp.ext ?? []) {
-      if (this.retired.has(e.file) || known.has(e.id) || seen.has(e.id) || this.archive.some((a) => String(a.session ?? "").includes(e.id))) continue;
+      if (this.retired.has(e.file) || known.has(e.id) || seen.has(e.id) || this.hiddenIds?.has(e.id) || this.archive.some((a) => String(a.session ?? "").includes(e.id))) continue;
       seen.add(e.id);
       out.push({ s: sp, ext: e });
     }
@@ -409,6 +409,7 @@ export default class YggSidebar extends View {
       .when(m.archived.length > 0, (el) => el.child(head("Архив")).children(m.archived.map((a, i) =>
         item(`restore-${i}`, ico("archive-restore"), a.name ?? "Без названия", `В архиве с ${new Date(a.at).toLocaleDateString("ru")}. Клик — вернуть чатом`, done(async () => {
           if (!a.session || a.machine) return;
+          setShared("ygg.hidden", (shared("ygg.hidden") ?? []).filter((id) => !String(a.session).includes(id)));
           if (a.kind === "codex") await ops("unarchive", "codex", a.session);
           const [to] = await this.ensure(r.ss.filter((x) => x.name === a.space));
           if (to) await this.openChat(to, a.name, a.kind, a.cwd, a.session);
@@ -524,10 +525,12 @@ export default class YggSidebar extends View {
       .child(item("copy-dir", "copy", "Скопировать путь к папке", `${e.cwd}. Клик — скопировать`, done(() => copy(e.cwd)), Boolean(e.cwd), "папка неизвестна"))
       .child(line())
       .child(item("archive", "archive", "Архивировать", "Сессия уходит из панели, вернуть её можно из меню проекта (правый клик). Клик — архивировать", done(async () => {
+        // Строка пропадает сразу (панель — другая копия мода, ей сигнал через shared), архив в Codex — потом: он долгий.
+        setShared("ygg.hidden", [...(shared("ygg.hidden") ?? []).slice(-50), e.id]);
         // Codex — по id: файл после архива переезжает в archived_sessions, и старый путь «вернуть» уже не найдёт.
         const session = e.kind === "codex" ? e.id : e.file ?? e.id;
-        if (e.kind === "codex") await ops("archive", "codex", session);
         await this.toArchive({ name: e.title ?? null, kind: e.kind, session, cwd: e.cwd, space: project.name, machine: null });
+        if (e.kind === "codex") await ops("archive", "codex", session);
       }), !remote, "она на сервере: вернуть из архива её пока нельзя"));
   }
 
@@ -1036,6 +1039,8 @@ export default class YggSidebar extends View {
       }
       if (x.parent && x.state === "live") kids.set(x.parent, [...(kids.get(x.parent) ?? []), x]);
     }
+    // Только что убранные в архив из меню: прячем сразу, не дожидаясь, пока архив перечитается (раз в 3 с).
+    this.hiddenIds = new Set(shared("ygg.hidden") ?? []);
     this.ext = shared("ygg.ext"); // один разбор за отрисовку: shared() отдаёт копию, а сортировка звала его на каждое сравнение
     this.claudeRoutes = { ...this.ext?.mac?.routes, ...shared(ACCOUNT_ROUTES_KEY) };
     this.retired = new Set(Object.values(this.claudeRoutes).flatMap((r) => r?.retired ?? []));
