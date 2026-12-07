@@ -37,6 +37,7 @@ import { getDoc, hideHost, locate } from "./hostpane.js";
 import { SHORTCUTS, actionName, errors as keyErrors, keyHint, loadShortcuts, shortcuts, withKey } from "./shortcuts.js";
 import { keepKeys } from "./keymap.js";
 import { Connection, hostTerminal, readConfig, readRegistry, runsHost } from "./connection.js";
+import { claudeEnvArgs, profileForSession } from "./claude-profiles.mjs";
 import { Store } from "./store.js";
 import { Timeline } from "./timeline.js";
 import { lineOf, planProgress, row, samePlan } from "./cards.js";
@@ -146,11 +147,13 @@ export default class HerdrChat extends View {
       skills: () => this.commandList().filter((c) => c.source === "skill").map((c) => ({ command: c.name, name: c.name.replace(/^skill:/, "") })),
     });
     this.loadDraft(cx);
+    this.claudeProfile = p.claudeProfile || profileForSession(appHome(), p.session);
     this.conn = new Connection({
       chat: this.chat,
       cwd: this.cwd ?? home(),
       session: p.session ?? null,
       provider: this.provider,
+      claudeProfile: this.claudeProfile,
       hostEnv: p.hostEnv ?? null,
       // A chat whose agent runs on another machine (an SSH target; Codex only): the host stays here.
       remote: p.remote ?? null,
@@ -1189,7 +1192,8 @@ export default class HerdrChat extends View {
     const hostEnv = props()?.hostEnv; // (E2E: the fake agent's scenario)
     this.lastNewChat = chat;
     run("tab.new", { name: provider, ...(place?.space ? { space: place.space } : {}), mod: MOD,
-      props: { chat, provider, ...(cwd ? { cwd } : {}), ...(session ? { session } : {}), ...(hostEnv ? { hostEnv } : {}) } });
+      props: { chat, provider, ...(cwd ? { cwd } : {}), ...(session ? { session } : {}), ...(hostEnv ? { hostEnv } : {}),
+        ...(provider === "claude" && this.claudeProfile ? { claudeProfile: this.claudeProfile } : {}) } });
     this.debug.mark();
   }
 
@@ -1893,6 +1897,8 @@ export default class HerdrChat extends View {
           if (!d?.argv?.length) throw new Error("this chat has no session yet");
           argv = prog ? withProgram(d.argv, prog) : [...d.argv];
         } else argv = prog ? withProgram(utilityArgv, prog) : [...utilityArgv];
+        const profile = this.claudeProfile || profileForSession(appHome(), this.store.state.sessionFile);
+        if (this.providerId() === "claude" && profile) argv = ["/usr/bin/env", ...claudeEnvArgs(appHome(), profile), ...argv];
         // No herdr.space/tab labels: no pane, so the layout and the chat's tab stay as they are.
         const r = await hc(["run", "--bg", "--json", "--no-parent", "--name", `chat-tui-${this.chat}`, "--cwd", this.cwd ?? this.store.state.cwd ?? "/",
           "--label", `herdr-chat.tui=${this.chat}`, "--", ...argv]);

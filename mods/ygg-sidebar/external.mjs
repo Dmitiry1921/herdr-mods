@@ -12,6 +12,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 
 const H = os.homedir();
+const APP = process.env.HERDR_APP_HOME ?? path.join(H, ".config/herdr-app");
 // Все неархивные сессии, как в списках Codex и Claude: лишнее панель прячет под «Показать больше».
 const since = 0;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -110,8 +111,9 @@ function dsh() {
   return out;
 }
 
-function known() {
-  const dir = path.join(H, ".config/herdr-app/data/herdr-chat/chats");
+function known(items) {
+  const dir = path.join(APP, "data/herdr-chat/chats");
+  const profiles = path.join(APP, "data/ygg-settings/claude") + path.sep;
   const out = [];
   try {
     for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".json"))) {
@@ -119,6 +121,24 @@ function known() {
         const s = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
         // из пути транскрипта только имя файла: в папке проекта бывает свой UUID (scratch-workspaces/<uuid>/…)
         for (const v of [s.sessionFile && path.basename(s.sessionFile), s.session, s.sessionId, s.threadId]) { const m = String(v ?? "").match(UUID); if (m) out.push({ chat: s.chat, id: m[0] }); }
+        const file = s.sessionFile, id = file && path.basename(file, ".jsonl");
+        if (s.provider !== "claude" || !s.cwd || !file?.startsWith(profiles) || !UUID.test(id)) continue;
+        const st = fs.statSync(file);
+        const fd = fs.openSync(file, "r");
+        let start;
+        try {
+          const buf = Buffer.alloc(65536);
+          start = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0)).toString("utf8");
+        } finally { fs.closeSync(fd); }
+        const first = start.split("\n").flatMap((line) => {
+          if (!line.includes('"type":"user"')) return [];
+          try {
+            const r = JSON.parse(line), c = r.message?.content;
+            if (r.isMeta || r.isSidechain) return [];
+            return typeof c === "string" ? [c] : c?.filter((b) => b.type === "text").map((b) => b.text) ?? [];
+          } catch { return []; }
+        }).find(Boolean);
+        items.push({ kind: "claude", id, title: nice(null, first), cwd: s.cwd, file, at: st.mtimeMs, born: st.birthtimeMs });
       } catch {}
     }
   } catch {}
@@ -169,7 +189,8 @@ const here = (desktop = desktopState(), extra = []) => {
     }
   }
   for (const f of [claude, dsh]) { try { items.push(...f()); } catch {} }
-  return { items, projects, gone, known: known(), home: H, roots: roots([...items.map((e) => e.cwd), ...projects.map((p) => p.folder), ...extra]) };
+  const chats = known(items);
+  return { items, projects, gone, known: chats, home: H, roots: roots([...items.map((e) => e.cwd), ...projects.map((p) => p.folder), ...extra]) };
 };
 
 // --cwds <JSON {машина: [папки]}> (машина "" — этот Mac): папки вкладок Herdr, чтобы панель знала и их проекты.

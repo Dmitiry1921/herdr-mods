@@ -6,10 +6,11 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, terminals, panes, machines, layout, shared, setShared, openOverlay, closeOverlay, props, run, theme, appHome, readTextFile, writeTextFile, exec } from "herdr";
+import { spaces, terminals, panes, machines, layout, shared, setShared, openOverlay, closeOverlay, props, run, theme, appHome, readTextFile, writeTextFile, exec, notify, checking } from "herdr";
 import { randomBytes } from "crypto";
 import { sameFolder, sessionProjects } from "./project-catalog.js";
 import { ProjectDialog } from "./project-dialog.js";
+import { PRIMARY, claudeEnvArgs, parseProfiles, profileForSession, profilesFile } from "./claude-profiles.mjs";
 
 // Прокрутка с тонким полупрозрачным ползунком (2 px). Ширину встроенной полосы gpui задать не даёт, а смещение не отдаёт,
 // поэтому прокрутка своя, как в ленте чата: колесо и трекпад двигают содержимое, ползунок рисуется по тем же числам.
@@ -58,7 +59,8 @@ const sshTarget = async (name) => {
   }
   return TARGETS[name] ?? name;
 };
-const ops = (...args) => exec("sh", ["-c", RUN, OPS(), ...args], { timeout: 40000 }).then((r) => JSON.parse(r.stdout || "{}")).catch((e) => ({ ok: false, error: String(e) }));
+const ops = (...args) => exec("env", [`HERDR_APP_HOME=${appHome()}`, "sh", "-c", RUN, OPS(), ...args], { timeout: 40000 }).then((r) => JSON.parse(r.stdout || "{}")).catch((e) => ({ ok: false, error: String(e) }));
+const shellQuote = (s) => "'" + s.replace(/'/g, "'\\''") + "'";
 const copy = (text) => exec("sh", ["-c", 'printf %s "$0" | pbcopy', text]);
 // ponytail: временный лог кликов, убрать после разбора.
 const readJSON = async (file, d) => { try { return JSON.parse((await readTextFile(file)) ?? "null") ?? d; } catch { return d; } };
@@ -119,6 +121,7 @@ export default class YggSidebar extends View {
     this.smenu = props()?.smenu ?? null; // копия мода в меню сессии: { tab, space }
     this.view = props()?.view ?? null; // подменю проекта: "merge" | "group"
     this.archive = [];
+    this.claudeProfiles = [PRIMARY];
     this.known = {};
     this.cfg = { groups: ["Работа", "Личное"], projects: {} };
     this.folded = new Set(loadJSON("ygg.folded", []));
@@ -143,6 +146,10 @@ export default class YggSidebar extends View {
       } catch {}
       this.archive = await readJSON(ARCHIVE(), []);
       try {
+        const raw = await readTextFile(profilesFile(appHome()));
+        if (raw !== this.claudeProfilesRaw) { this.claudeProfilesRaw = raw; this.claudeProfiles = parseProfiles(raw); cx.notify(); }
+      } catch {}
+      try {
         const k = await readTextFile(KNOWN());
         if (k && k !== this.knownRaw) { this.knownRaw = k; this.known = JSON.parse(k); cx.notify(); }
       } catch {}
@@ -151,7 +158,7 @@ export default class YggSidebar extends View {
     cx.timer.every(3000, load); // правки projects.json видны без перезапуска
     // Сессии, начатые вне Herdr (приложения Claude и Codex, Codex на сервере): опрашивает только основная панель,
     // копии (меню, всплывашка) берут готовое из shared.
-    if (!this.menu && !this.smenu && !this.popup) {
+    if (!checking() && !this.menu && !this.smenu && !this.popup) {
       this.scanExternal(cx);
       cx.timer.every(30000, (cx) => this.scanExternal(cx));
     }
@@ -170,7 +177,7 @@ export default class YggSidebar extends View {
     for (const x of spaces()) if (x.folder) (cwds[x.machine ?? ""] ??= []).push(x.folder);
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("sh", ["-c", RUN, EXTERNAL(), ...ms, "--cwds", JSON.stringify(cwds)], { timeout: 60000 });
+        const r = await exec("env", [`HERDR_APP_HOME=${appHome()}`, "sh", "-c", RUN, EXTERNAL(), ...ms, "--cwds", JSON.stringify(cwds)], { timeout: 60000 });
         const d = JSON.parse(r.stdout || "null");
         if (d) {
           this.opening?.clear();
@@ -247,27 +254,34 @@ export default class YggSidebar extends View {
     if (!sp.machine && this.goToChat(e.id)) return;
     (this.opening ??= new Set()).add(e.id);
     run("space.select", { id: to });
-    let session = e.id, name = e.title;
+    let session = e.file ?? e.id, name = e.title;
     if (e.busy && e.kind === "claude") {
-      const r = await ops("fork", "claude", e.id, e.cwd);
+      const r = await ops("fork", "claude", session, e.cwd);
       if (!r?.ok) return;
       session = r.path; name = `${e.title} · копия`;
     }
     // Чат знает свою сессию сразу, а не со следующим опросом списка: строка не пропадает и не прыгает (пользователь, 21.11.2026).
     const chat = await this.openChat(to, name, e.kind, e.cwd, session, sp.machine ?? null);
     // через shared: открыть могут и из всплывающего списка, это другая копия мода
-    const id = session === e.id ? e.id : String(session).split("/").pop()?.replace(/\.jsonl$/, "");
+    const id = String(session).split("/").pop()?.replace(/\.jsonl$/, "");
     if (chat && id && UUID.test(id)) setShared("ygg.chatIds", { ...(shared("ygg.chatIds") ?? {}), [chat]: id });
   }
 
   extNode(sp, e, last, t) {
     const remote = Boolean(sp.machine);
     const busy = e.busy;
+    const profile = this.claudeProfiles.find((p) => p.id && p.id === profileForSession(appHome(), e.file));
     const row = h_flex().id(`ext-${e.id}`).relative().h(ROW).px(6).gap(8).items_center().rounded(6).cursor_pointer()
       .hover((st) => st.bg(t.hover))
       .on_click((_e, cx) => { this.openExternal(sp, e); cx.notify(); })
+      .when(!remote && e.kind === "claude" && this.claudeProfiles.length > 1, (el) => el.on_mouse_down("right", (event) =>
+        openOverlay({ mod: "ygg-sidebar", kind: "popup", width: 295, height: Math.min(280, 54 + this.claudeProfiles.length * 30),
+          at: { x: event.position?.x ?? 40, y: event.position?.y ?? 80 }, props: { smenu: {
+            external: e, project: { id: sp.id, name: sp.name, folder: sp.folder, absent: sp.absent },
+          } } })))
       .child(this.withGlobe(div().flex_none().opacity(0.55).child(this.agentIcon(e.kind, t)), remote ? sp.machine : null, t))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(label(e.title, e.kind)))
+      .when(Boolean(profile), (el) => el.child(div().max_w(64).truncate().text_size(10).text_color(t.dim).child(profile.name)))
       .child(this.slot(busy ? div().id(`busy-${e.id}`).tooltip("Открыта в приложении Claude. Клик — копия здесь")
         .child(svg(`${ICONS}/app-window.svg`).size(12).text_color(C.working)) : null));
     return v_flex().relative().child(this.branch(last)).child(row);
@@ -424,8 +438,45 @@ export default class YggSidebar extends View {
     return chat;
   }
 
+  claudeTransfer(root, source, open, back, t) {
+    const button = (id, text, tip, act) => div().id(id).px(8).py(6).rounded(6).cursor_pointer()
+      .hover((el) => el.bg(t.hover)).tooltip(tip).on_click((_e, cx) => act(cx)).child(text);
+    return root
+      .child(back ? button("back", "‹ Продолжить под аккаунтом", "Вернуться к меню сессии", back) : div().px(8).py(4).child("Продолжить под аккаунтом"))
+      .child(v_flex().id("claude-transfer-list").max_h(214).overflow_y_scroll()
+        .children(this.claudeProfiles.filter((p) => p.id !== source).map((p) =>
+          button(`transfer-${p.id}`, p.name, `Открыть копию переписки под аккаунтом «${p.name}»`, (cx) => {
+            if (this.transferring) return;
+            this.transferring = true;
+            cx.spawn(async (cx) => {
+              try {
+                await open(p);
+                closeOverlay(props().overlay);
+              } catch (e) {
+                notify({ title: "Не удалось продолжить сессию", body: e.message, level: "error" });
+              } finally { this.transferring = false; }
+            });
+          }))));
+  }
+
+  async transferClaude(profile, id, cwd, project, name) {
+    if (!id) throw new Error("У сессии ещё нет сохранённой истории");
+    let to = project.id;
+    if (!to) [to] = await this.ensure([project]);
+    if (!to) throw new Error("Не удалось открыть проект");
+    const r = await ops("fork", "claude", id, cwd, profile.id);
+    if (!r.ok) throw new Error(r.error ?? "Не удалось скопировать историю");
+    await this.openChat(to, name || "Сессия", "claude", cwd, r.path);
+  }
+
   // Меню сессии (правый клик): переименовать, закрепить, форк, перенести, скопировать, архивировать.
   sessionMenu(rows, tabTerms, ps, kids, t) {
+    const root = v_flex().w_full().bg(t.popover ?? t.chrome).p(6).text_size(13).text_color(t.foreground);
+    if (this.smenu.external) {
+      const { external: e, project } = this.smenu;
+      return this.claudeTransfer(root, profileForSession(appHome(), e.file),
+        (p) => this.transferClaude(p, e.file ?? e.id, e.cwd, project, e.title), null, t);
+    }
     const { tab: tabId, space: spaceId } = this.smenu;
     const s = spaces().find((x) => x.id === spaceId);
     const tab = s?.tabs?.find((x) => x.id === tabId);
@@ -446,7 +497,11 @@ export default class YggSidebar extends View {
     const cwd = info.cwd || s.folder;
     const here = rows.find((r) => r.ss.some((x) => x.id === s.id));
     const targets = rows.filter((r) => r !== here && r.ss.some((x) => !x.machine));
-    const root = v_flex().w_full().bg(t.popover ?? t.chrome).p(6).text_size(13).text_color(t.foreground);
+    if (this.view === "claude-profile") {
+      return this.claudeTransfer(root, info.claudeProfile,
+        async (p) => this.transferClaude(p, await this.sessionOf(info), cwd, s, tab.name),
+        (cx) => { this.view = null; cx.notify(); }, t);
+    }
     if (this.view === "move") {
       return root
         .child(item("back", "chevron-left", "Перенести в проект", "Клик — назад к меню сессии", (cx) => { this.view = null; cx.notify(); }))
@@ -496,6 +551,9 @@ export default class YggSidebar extends View {
         const r = id && await ops("fork", info.kind, id, cwd);
         if (r?.ok) this.openChat(s.id, `${tab.name ?? "Сессия"} · форк`, info.kind, cwd, r.path);
       }), local && agent))
+      .when(local && agent && info.kind === "claude" && this.claudeProfiles.length > 1, (el) => el.child(
+        item("claude-profile", "users", "Продолжить под аккаунтом", "Клик — выбрать аккаунт для копии переписки",
+          (cx) => { this.view = "claude-profile"; cx.notify(); }, true, svg(`${ICONS}/chevron-right.svg`).size(12).text_color(t.dim))))
       // Рядом с открытым чатом: сессия переезжает из своей вкладки в панель рядом (два чата на одну сессию нельзя).
       .child(item("split", "columns-3", "Разделить окно", "Сессия рядом с открытым чатом, в той же вкладке. Клик — выбрать сторону",
         (cx) => { this.view = "split"; cx.notify(); }, true, svg(`${ICONS}/chevron-right.svg`).size(12).text_color(t.dim)))
@@ -505,7 +563,9 @@ export default class YggSidebar extends View {
       .child(item("copy-cmd", "terminal", "Скопировать команду продолжения", "Команда, которая откроет эту сессию в терминале. Клик — скопировать", done(async () => {
         const id = await this.sessionOf(info);
         const bare = String(id ?? "").split("/").pop().replace(/\.jsonl$/, "").replace(/^rollout-.*?-([0-9a-f]{8}-[0-9a-f-]{27})$/, "$1");
-        copy(info.kind === "codex" ? `cd ${cwd} && codex resume ${bare}` : `cd ${cwd} && claude --resume ${bare}`);
+        const profile = info.claudeProfile || profileForSession(appHome(), id);
+        const env = profile ? `env ${claudeEnvArgs(appHome(), profile).map(shellQuote).join(" ")} ` : "";
+        copy(`cd ${shellQuote(cwd)} && ${info.kind === "codex" ? `codex resume ${bare}` : `${env}claude --resume ${bare}`}`);
       }), agent))
       .child(item("copy-dir", "copy", "Скопировать путь к папке", `${cwd}. Клик — скопировать`, done(() => copy(cwd))))
       .child(line())
@@ -572,7 +632,7 @@ export default class YggSidebar extends View {
     const ts = tabTerms.get(tab.id) ?? [];
     const mine = ps.filter((p) => p.tab === tab.id);
     const chatPane = mine.find((p) => p.mod === "chat");
-    let kind = null, parked = null, cwd = null, chatId = null, title = null;
+    let kind = null, parked = null, cwd = null, chatId = null, title = null, claudeId = null;
     for (const t of ts) {
       const l = t?.labels ?? {};
       // Вкладки, запаркованные без меток (codex1), узнаются по команде: codex resume / claude --resume.
@@ -581,17 +641,20 @@ export default class YggSidebar extends View {
       kind ??= AGENT[l["ygg.kind"]] ?? AGENT[l["herdr-chat.provider"]] ?? AGENT[t.report?.app] ?? AGENT[t.program?.key] ?? byArgv;
       // Codex, проснувшийся в терминале (codex resume <id>), тоже знает свой тред: по нему откроется чат.
       parked ??= l["ygg.parked"] ?? (kind === "codex" ? argv.match(/\bresume\b.*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/)?.[1] : null) ?? null;
+      if (kind === "claude" && !l["herdr-chat.chat"]) claudeId ??= argv.match(/--(?:resume|session-id)(?:=| )([0-9a-f-]{36})\b/i)?.[1];
       chatId ??= l["herdr-chat.chat"] ?? null;
       // Запаркованная сессия несёт своё название в команде: sh -c <скрипт> <id> <название>.
       if (l["ygg.parked"] && t?.argv?.[3] === l["ygg.parked"]) title ??= t.argv[4] || null;
       cwd ??= t?.cwd ?? null;
     }
-    if (!kind && chatPane) kind = AGENT[tab.name?.toLowerCase()] ?? "claude";
+    if (!kind && chatPane) kind = chatPane.props?.provider ?? AGENT[tab.name?.toLowerCase()] ?? "claude";
     const st = tab.status ?? top(ts.map((t) => t.status).filter(Boolean));
     const status = st === "error" ? "blocked" : st;
     const subs = ts.flatMap((t) => kids.get(t.address) ?? []);
     chatId ??= chatPane?.props?.chat ?? null;
-    return { kind, status, parked: !status && parked ? parked : null, sleepId: parked, chatId, cwd, subs, chat: Boolean(chatPane), title };
+    const claudeProfile = chatPane?.props?.claudeProfile || profileForSession(appHome(), chatPane?.props?.session);
+    return { kind, status, parked: !status && parked ? parked : null, sleepId: parked ?? claudeId, chatId,
+      cwd: chatPane?.props?.cwd ?? cwd, subs, chat: Boolean(chatPane), title, claudeProfile };
   }
   // Чат Codex сервера живёт во вкладке на этом Mac: herdr-chat находит свою вкладку только в раскладке
   // этого Mac. Вкладка встаёт в здешнее пространство того же проекта (его нет — заводится). Пространство
@@ -714,14 +777,18 @@ export default class YggSidebar extends View {
     const tip = info.status ? TIP[info.status] : remote ? TIP.remote : info.parked ? TIP.parked : "Терминал. Клик — открыть вкладку";
     const pkey = `s:${tab.id}`;
     const mk = this.mark(info, remote, t);
+    const profile = !remote && info.kind === "claude" && this.claudeProfiles.length > 1
+      ? this.claudeProfiles.find((p) => p.id === info.claudeProfile) : null;
     const row = this.draggable(h_flex().id(`${flat ? "pin" : "ses"}-${tab.id}`).relative().h(ROW).px(6).gap(8).items_center().rounded(6).cursor_pointer()
       .when(tab.active && s.active, (el) => el.bg(t.selected))
       .when(!(tab.active && s.active), (el) => el.hover((st) => st.bg(t.hover)))
-      .on_mouse_down("right", (e) => openOverlay({ mod: "ygg-sidebar", kind: "popup", width: 280, height: 263,
+      .on_mouse_down("right", (e) => openOverlay({ mod: "ygg-sidebar", kind: "popup", width: 280,
+        height: !remote && info.kind === "claude" && this.claudeProfiles.length > 1 ? 295 : 263,
         at: { x: e.position?.x ?? 40, y: e.position?.y ?? 80 }, props: { smenu: { tab: tab.id, space: s.id } } }))
       .on_hover((h, cx) => { this.hovered = h ? pkey : this.hovered === pkey ? null : this.hovered; cx.notify(); }), "s", tab.id, flat ? "__pins" : s.name, () => this.open(s, tab, info))
       .child(this.withGlobe(div().flex_none().when(sleeping, (el) => el.opacity(0.55)).child(this.agentIcon(info.kind, t)), remote ? s.machine : null, t))
       .child(div().flex_1().min_w(0).truncate().text_color(sleeping ? t.dim : t.foreground).child(label(this.tabName(tab, info), info.kind)))
+      .when(Boolean(profile) && !flat, (el) => el.child(div().max_w(64).truncate().text_size(10).text_color(t.dim).child(profile.name)))
       .when(flat, (el) => el.child(div().flex_none().max_w(90).truncate().text_size(11).text_color(t.dim).child((this.cfg.projects?.[s.name]?.alias) ?? s.name)))
       .child(div().id(`st-${flat ? "pin" : "ses"}-${tab.id}`).flex_none().tooltip(tip).child(this.slot(mk)))
       .when(this.hovered === pkey, (el) => el.child(this.actions([this.pinButton(pkey, t, true)], tab.active && s.active ? t.selected : t.hover, Boolean(mk))));

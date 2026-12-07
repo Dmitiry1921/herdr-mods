@@ -6,7 +6,8 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Popover } from "gpui-base";
-import { spaces, machines, run, exec, theme, appHome, props, openOverlay, closeOverlay, shared } from "herdr";
+import { spaces, machines, run, exec, theme, appHome, props, openOverlay, closeOverlay, shared, readTextFile } from "herdr";
+import { PRIMARY, parseProfiles, profilesFile } from "./claude-profiles.mjs";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
 
@@ -76,6 +77,8 @@ export default class YggNew extends View {
     const p = props() ?? {};
     this.ids = p.spaces ?? [spaces().find((s) => s.active)?.id].filter(Boolean);
     this.agent = "claude";
+    this.claudeProfile = "";
+    this.claudeProfiles = [PRIMARY];
     this.model = 0;
     this.mode = "auto";
     this.cur = { title: p.title, icon: p.icon, color: p.color }; // подпись проекта; выбор в списке её меняет
@@ -91,6 +94,7 @@ export default class YggNew extends View {
     this.projectSearch.on("change", (_e, cx) => cx.notify());
     this.input.focus();
     cx.spawn(async (cx) => {
+      try { this.claudeProfiles = parseProfiles(await readTextFile(profilesFile(appHome()))); } catch {}
       try {
         const cache = JSON.parse(await fs.readFile(`${appHome().replace(/\/\.config\/herdr-app\/?$/, "")}/.codex/models_cache.json`, "utf8"));
         const list = (cache.models ?? cache).filter((m) => m.visibility !== "hide");
@@ -291,7 +295,8 @@ export default class YggNew extends View {
         const remote = on ? await sshTarget(on) : null;
         // Вкладка чата только на этом Mac (herdr-chat ищет её в здешней раскладке): здешнее пространство проекта.
         const here = on ? (this.spaces().find((x) => !x.machine) ?? spaces().find((x) => !x.machine) ?? sp).id : sp.id;
-        const cp = { chat, provider: this.agent, cwd, ...(remote ? { remote } : {}) };
+        const cp = { chat, provider: this.agent, cwd, ...(remote ? { remote } : {}),
+          ...(!on && this.agent === "claude" && this.claudeProfile ? { claudeProfile: this.claudeProfile } : {}) };
         // Из кнопки разделения в заголовке панели: чат рядом, в той же вкладке.
         if (props()?.split) run("pane.split", { ...props().split, mod: "chat", props: cp });
         else run("tab.new", { space: here, name, mod: "chat", props: cp });
@@ -373,6 +378,10 @@ export default class YggNew extends View {
         .child(this.picker("project", svg(`${SIDEBAR}/${(sp ? p.icon : null) ?? "folder"}.svg`).size(14).text_color((sp ? p.color : null) ?? t.muted),
           sp ? p.title ?? sp.name : "Выбрать проект", "Проект", projects, sp ? p.title ?? sp.name : null,
           (it) => this.selectProject(it.project), t, { on: true, width: 420, search: this.projectSearch, footer: newProject }))
+        .when(!machine && this.agent === "claude", (el) => el.child(this.picker("claude-profile", null,
+          this.claudeProfiles.find((p) => p.id === this.claudeProfile)?.name ?? PRIMARY.name, "Подписка Claude Code",
+          this.claudeProfiles.map((p) => ({ key: p.id, name: p.name })), this.claudeProfile,
+          (it) => { this.claudeProfile = it.key; }, t, { width: 240 })))
         .child(!this.isGit(sp)
           ? h_flex().id("worktree").h(30).px(10).gap(6).items_center().text_color(t.dim ?? t.muted)
             .tooltip("Папка проекта не git-репозиторий: worktree тут не завести, сессия идёт в папке проекта")

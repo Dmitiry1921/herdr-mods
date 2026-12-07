@@ -9,13 +9,17 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
+import { profilePath } from "../ygg-settings/claude-profiles.mjs";
 
-const [, , op, kind, id, cwd = os.homedir()] = process.argv;
+const [, , op, kind, id, cwd = os.homedir(), profile] = process.argv;
 const out = (o) => { process.stdout.write(JSON.stringify(o)); process.exit(0); };
 const HOME = os.homedir();
+const APP = process.env.HERDR_APP_HOME ?? path.join(HOME, ".config/herdr-app");
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 const find = () => {
   if (id.startsWith("/")) return fs.existsSync(id) ? id : null;
+  if (!UUID.test(id)) return null;
   const cmd = kind === "claude"
     ? `ls "${HOME}"/.claude/projects/*/"${id}".jsonl 2>/dev/null | head -1`
     : `ls "${HOME}"/.codex/sessions/*/*/*/rollout-*-"${id}".jsonl "${HOME}"/.codex/archived_sessions/rollout-*-"${id}".jsonl 2>/dev/null | head -1`;
@@ -28,11 +32,28 @@ if (!["fork", "archive", "unarchive"].includes(op)) out({ ok: false, error: `н�
 if (!file) out({ ok: false, error: "файл сессии не найден" });
 
 if (op === "fork" && kind === "claude") {
-  const old = path.basename(file, ".jsonl"), fresh = randomUUID();
-  const text = fs.readFileSync(file, "utf8").split(`"sessionId":"${old}"`).join(`"sessionId":"${fresh}"`);
-  const dest = path.join(path.dirname(file), `${fresh}.jsonl`);
-  fs.writeFileSync(dest, text);
-  out({ ok: true, path: dest });
+  try {
+    const old = path.basename(file, ".jsonl"), fresh = randomUUID();
+    if (!UUID.test(old) || path.extname(file) !== ".jsonl") throw new Error("Некорректный файл сессии Claude");
+    // Сохраняем каталог проекта, который уже вычислил Claude Code для этой папки.
+    const dir = profile === undefined ? path.dirname(file) : path.join(
+      profile ? profilePath(APP, profile) : process.env.CLAUDE_CONFIG_DIR || path.join(HOME, ".claude"),
+      "projects", path.basename(path.dirname(file)));
+    const text = fs.readFileSync(file, "utf8").split("\n");
+    const records = text.flatMap((line, i) => {
+      if (!line.trim()) return [];
+      let record;
+      try { record = JSON.parse(line); } catch (e) { if (i === text.length - 1) return []; throw e; }
+      if (record.sessionId === old) record.sessionId = fresh;
+      return [JSON.stringify(record)];
+    });
+    if (!records.length) throw new Error("В сессии ещё нет сохранённой истории");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const dest = path.join(dir, `${fresh}.jsonl`);
+    fs.writeFileSync(`${dest}.tmp`, records.join("\n") + "\n", { mode: 0o600, flag: "wx" });
+    fs.renameSync(`${dest}.tmp`, dest);
+    out({ ok: true, path: dest });
+  } catch (e) { out({ ok: false, error: e.message }); }
 }
 
 const thread = path.basename(file, ".jsonl").match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/)?.[1];
