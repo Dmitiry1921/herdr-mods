@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, terminals, run, openOverlay, theme, window, shared, layout, settings, exec } from "herdr";
+import { spaces, panes, terminals, run, openOverlay, theme, window, shared, layout, settings, exec, appHome } from "herdr";
 import { randomBytes } from "crypto";
 
 function find(node, id) {
@@ -95,25 +95,31 @@ export default class Tabs extends View {
     const argv = (term.argv ?? []).join(" "), UUID = "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})";
     const id = term.labels?.["ygg.parked"] ?? argv.match(new RegExp(kind === "claude" ? `--(?:session-id|resume)[ =]${UUID}` : `\\bresume\\b.*?${UUID}`))?.[1];
     if (!id) return null;
+    // История: у Claude — в папке любого аккаунта (основной ~/.claude и аккаунты Herdr data/ygg-settings/claude/<id>):
+    // искали только в основном, и сессия другого аккаунта «не сохраняла историю». Не нашлась — ещё раз через 5 с:
+    // у только что начатой сессии файла ещё нет, а «нет» запоминалось навсегда (пользователь, 07.12.2026).
     this.hist ??= {};
-    if (!(id in this.hist)) {
-      this.hist[id] = undefined;
-      const find = kind === "claude" ? 'ls "$HOME"/.claude/projects/*/"$0".jsonl 2>/dev/null | head -1'
+    this.histAt ??= {};
+    if (!(id in this.hist) || (this.hist[id] === null && Date.now() - (this.histAt[id] ?? 0) > 5000)) {
+      if (!(id in this.hist)) this.hist[id] = undefined;
+      this.histAt[id] = Date.now();
+      const find = kind === "claude" ? 'ls "$HOME"/.claude/projects/*/"$0".jsonl "$1"/data/ygg-settings/claude/*/projects/*/"$0".jsonl 2>/dev/null | head -1'
         : 'ls "$HOME"/.codex/sessions/*/*/*/rollout-*-"$0".jsonl 2>/dev/null | head -1';
-      exec("sh", ["-c", find, id]).then((r) => { this.hist[id] = r.stdout.trim() || null; }).catch(() => { this.hist[id] = null; });
+      exec("sh", ["-c", find, id, appHome()]).then((r) => { this.hist[id] = r.stdout.trim() || null; }).catch(() => { this.hist[id] = null; });
     }
-    // Занят — только если агент работает или ждёт ответа на вопрос. Упавший с ошибкой (кончился лимит: «You've hit your
-    // weekly limit») вкладка тоже показывает как «ждёт», и кнопка гасла именно тогда, когда надо уйти в чат и сменить
-    // аккаунт (пользователь, 07.12.2026). Состояние берём у самого терминала.
-    const st = (typeof term.status === "string" ? term.status : term.status?.state) ?? cur.status; // terminals(): status — слово
-    return { kind, id, cwd: term.cwd, file: this.hist[id], busy: st === "working" || st === "blocked" };
+    // Занят — только пока агент работает (ход идёт). Ждёт тебя (диалог Claude, вопрос) или упал с ошибкой (кончился
+    // лимит) — можно: чат продолжит ту же сессию, открытый в терминале диалог пропадёт (пользователь, 07.12.2026:
+    // кнопка гасла на диалоге «Autocompact» и на «weekly limit»). Состояние — у самого терминала (terminals(): слово).
+    const st = (typeof term.status === "string" ? term.status : term.status?.state) ?? cur.status;
+    return { kind, id, cwd: term.cwd, file: this.hist[id], busy: st === "working", asking: st === "blocked" };
   }
 
   chatButton(x, cur, space, t) {
     const ok = Boolean(x.file) && !x.busy;
     const tip = x.file === undefined ? "Ищу историю сессии"
       : !x.file ? "Чатом не открыть: история этой сессии не сохраняется"
-      : x.busy ? "Агент занят. Переключить можно после хода"
+      : x.busy ? "Агент работает. Переключить можно после хода"
+      : x.asking ? "Открыть чатом. Клик — закрыть терминал и продолжить сессию в чате (открытый в терминале вопрос пропадёт)"
       : "Открыть чатом. Клик — закрыть терминал и продолжить эту сессию в чате";
     // Заметная кнопка с подписью: один значок в заголовке терялся.
     return h_flex().id("to-chat").h(24).px(8).gap(5).flex_none().items_center().rounded(6).tooltip(tip).text_size(12.5)

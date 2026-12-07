@@ -754,10 +754,11 @@ export default class YggSidebar extends View {
       // herdr-chat ждёт у Claude путь к файлу сессии: по голому id он заводит новую с тем же id
       // и Claude отвечает «Session ID … is already in use». Codex без пути открывается без истории.
       const id = info.parked;
+      // у Claude — в папке любого аккаунта: основного и аккаунтов Herdr (data/ygg-settings/claude/<id>)
       const find = info.kind === "claude"
-        ? 'ls "$HOME"/.claude/projects/*/"$0".jsonl 2>/dev/null | head -1'
+        ? 'ls "$HOME"/.claude/projects/*/"$0".jsonl "$1"/data/ygg-settings/claude/*/projects/*/"$0".jsonl 2>/dev/null | head -1'
         : 'ls "$HOME"/.codex/sessions/*/*/*/rollout-*-"$0".jsonl "$HOME"/.codex/archived_sessions/rollout-*-"$0".jsonl 2>/dev/null | head -1';
-      const where = exec("sh", ["-c", find, id]).then((r) => r.stdout.trim() || id).catch(() => id);
+      const where = exec("sh", ["-c", find, id, appHome()]).then((r) => r.stdout.trim() || id).catch(() => id);
       where.then((session) => {
         const chat = `c-${randomBytes(4).toString("hex")}`;
         run("tab.new", { space: s.id, name: tab.name, mod: "chat", props: { chat, provider: info.kind, cwd: info.cwd || s.folder, session } });
