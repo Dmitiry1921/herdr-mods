@@ -73,6 +73,16 @@ export function footerControls(v, t, { width }) {
     .when(!tiny, (e) => e.child(div().max_w(tier === "sm" ? 72 : tier === "md" ? 120 : 180).truncate().child(tier === "sm" ? shortModel(name) : name)))
     .child(chevron()));
   drawn.push("model");
+  const account = v.claudeAccount();
+  const accountW = tier === "sm" ? 64 : tier === "md" ? 94 : 125;
+  if (account) {
+    left.push(chipEl("chip-claude-account", t, { tip: `Аккаунт Claude Code · ${account.name}\nКлик — продолжить под другим аккаунтом`,
+      onClick: (_e, cx) => v.control("chip:claude-account", cx) }).when(tiny, (e) => e.px(6))
+      .child(icon("user-check", 13))
+      .when(!tiny, (e) => e.child(div().max_w(accountW).truncate().child(account.name)))
+      .child(chevron()));
+    drawn.push("claude-account");
+  }
   const thinkingChip = caps?.thinkingLevels?.length > 0;
   const level = s.thinking ?? "default";
   if (thinkingChip) {
@@ -107,7 +117,8 @@ export function footerControls(v, t, { width }) {
   }
   v.footerChips = drawn;
   // Statuses: as many chips as fit, then "+N".
-  const leftW = 20 + Math.min(name.length * 6.8, tier === "md" ? 120 : 180) + 46 + (thinkingChip ? 80 : 0) + (modes.length ? (tier === "md" ? 80 : 100) : 0) + (u ? (cost != null ? 90 : 50) : 0);
+  const leftW = 20 + Math.min(name.length * 6.8, tier === "md" ? 120 : 180) + 46 + (thinkingChip ? 80 : 0) + (modes.length ? (tier === "md" ? 80 : 100) : 0) + (u ? (cost != null ? 90 : 50) : 0)
+    + (account ? Math.min(account.name.length * 6.8, accountW) + 48 : 0);
   let room = tier === "xs" || tier === "sm" ? 0 : Math.max(0, width - leftW - 40);
   const list = caps?.extensionUi === false ? [] : v.visibleStatuses();
   const shown = [];

@@ -29,7 +29,7 @@ import { modeList } from "./modes.js";
 import { View, div } from "gpui-kit";
 import { fps_monitor } from "gpui-fps";
 import { v_flex, h_flex, Popup } from "gpui-base";
-import { agents, appHome, closeOverlay, exec, focused, hc, home, nextCommand, notify, openOverlay, panes, props, run, settings, setShared, shared, spaces, terminals, theme, updates, window as appWindow } from "herdr";
+import { agents, appHome, closeOverlay, exec, focused, hc, home, nextCommand, notify, openOverlay, panes, props, readTextFile, run, settings, setShared, shared, spaces, terminals, theme, updates, window as appWindow } from "herdr";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
 import { modPanes, readDoc } from "./place.js";
@@ -37,7 +37,7 @@ import { getDoc, hideHost, locate } from "./hostpane.js";
 import { SHORTCUTS, actionName, errors as keyErrors, keyHint, loadShortcuts, shortcuts, withKey } from "./shortcuts.js";
 import { keepKeys } from "./keymap.js";
 import { Connection, hostTerminal, readConfig, readRegistry, runsHost } from "./connection.js";
-import { claudeEnvArgs, profileForSession } from "./claude-profiles.mjs";
+import { PRIMARY, PROFILES_KEY, claudeEnvArgs, parseProfiles, profileForSession, profilesFile, sessionOpsArgs } from "./claude-profiles.mjs";
 import { Store } from "./store.js";
 import { Timeline } from "./timeline.js";
 import { lineOf, planProgress, row, samePlan } from "./cards.js";
@@ -167,6 +167,14 @@ export default class HerdrChat extends View {
       log: (m) => this.log(m),
     });
     if (!this.cwd) this.cwd = p.cwd ?? null;
+    if (!this.sub && !p.remote && (!this.provider || this.provider === "claude") && shared(PROFILES_KEY) == null) {
+      cx.spawn(async (cx) => {
+        try {
+          const profiles = parseProfiles(await readTextFile(profilesFile(appHome())));
+          if (shared(PROFILES_KEY) == null) setShared(PROFILES_KEY, profiles);
+        } catch {}
+      });
+    }
     this.updater = new Updater({ sub: Boolean(this.sub), log: (m) => this.log(m) }); // a host older than the install (update.js)
     cx.spawn(async (cx) => { await this.updater.load(); this.debug.mark(); cx.notify(); });
     this.conn.start(cx);
@@ -1185,16 +1193,76 @@ export default class HerdrChat extends View {
   }
 
   // A new chat tab beside this one: same agent, this folder, or `cwd` on `session` (/resume, another folder's).
-  newChat(cx, { cwd = this.cwd, session = null } = {}) {
+  newChat(cx, { cwd = this.cwd, session = null, claudeProfile = this.claudeAccountId(),
+    chat = `c-${randomBytes(4).toString("hex")}`, name } = {}) {
     const place = this.findPlace();
     const provider = this.providerId();
-    const chat = `c-${randomBytes(4).toString("hex")}`;
     const hostEnv = props()?.hostEnv; // (E2E: the fake agent's scenario)
     this.lastNewChat = chat;
-    run("tab.new", { name: provider, ...(place?.space ? { space: place.space } : {}), mod: MOD,
+    run("tab.new", { name: name || provider, ...(place?.space ? { space: place.space } : {}), mod: MOD,
       props: { chat, provider, ...(cwd ? { cwd } : {}), ...(session ? { session } : {}), ...(hostEnv ? { hostEnv } : {}),
-        ...(provider === "claude" && this.claudeProfile ? { claudeProfile: this.claudeProfile } : {}) } });
+        ...(provider === "claude" && claudeProfile ? { claudeProfile } : {}) } });
     this.debug.mark();
+  }
+
+  claudeAccountId() {
+    return this.claudeProfile || profileForSession(appHome(), this.store.state.sessionFile);
+  }
+
+  claudeAccount() {
+    if (this.providerId() !== "claude" || this.sub || props()?.remote) return null;
+    const id = this.claudeAccountId();
+    return shared(PROFILES_KEY)?.find((p) => p.id === id) ?? (id ? { id, name: "Аккаунт Claude" } : PRIMARY);
+  }
+
+  openClaudeAccountPicker(cx) {
+    const account = this.claudeAccount();
+    if (!account || this.switchingClaude) return;
+    const profiles = shared(PROFILES_KEY) ?? [account];
+    const rows = profiles.map((p) => ({
+      value: p.id, label: p.name, current: p.id === account.id,
+      detail: p.id === account.id ? "Текущий аккаунт" : "Продолжить в новой вкладке",
+    }));
+    this.openPicker(new Picker("claude-account", "Аккаунт Claude Code", rows, (it, cx) => {
+      this.closePicker(cx);
+      if (!it.current) this.switchClaudeAccount(it.value, cx);
+    }), cx);
+  }
+
+  switchClaudeAccount(claudeProfile, cx) {
+    if (this.switchingClaude) return;
+    this.switchingClaude = true;
+    this.flash("Открываю чат под другим аккаунтом…", cx);
+    cx.spawn(async (cx) => {
+      try {
+        const app = appHome(), cwd = this.cwd ?? home();
+        const original = props()?.session;
+        const source = this.store.state.sessionFile || (await readRegistry(this.chat))?.sessionFile || original;
+        const needsHistory = original || this.store.working() || this.store.hasOlder || this.store.items.some((it) => it.kind !== "notice");
+        let session = null;
+        if (source) {
+          const r = await exec("env", sessionOpsArgs(app, "fork", "claude", source, cwd, claudeProfile), { timeout: 40000 });
+          const result = JSON.parse(r.stdout || "{}");
+          if (result.ok && result.path) session = result.path;
+          else if (needsHistory || !["missing", "empty"].includes(result.code)) {
+            throw new Error(result.error || r.stderr || "Не удалось скопировать историю");
+          }
+        } else if (needsHistory) throw new Error("Claude ещё не сохранил историю. Попробуй через несколько секунд");
+
+        const chat = `c-${randomBytes(4).toString("hex")}`;
+        const draft = this.draftJSON();
+        if (draft !== "{}") {
+          await fs.mkdir(`${app}/data/chat-drafts`, { recursive: true });
+          await fs.writeFile(this.draftFile(chat), draft);
+        }
+        this.newChat(cx, { cwd, session, claudeProfile, chat, name: session ? this.displayName() : null });
+        this.flash(null, cx);
+      } catch (e) {
+        this.flash(`Аккаунт Claude: ${message(e)}`, cx);
+      } finally {
+        this.switchingClaude = false;
+      }
+    });
   }
 
   openModelPicker(cx) {
@@ -1709,6 +1777,7 @@ export default class HerdrChat extends View {
     const d = this.store.state.dialog;
     switch (what) {
       case "chip:model": return this.openModelPicker(cx);
+      case "chip:claude-account": return this.openClaudeAccountPicker(cx);
       case "chip:thinking": return this.openThinkingPicker(cx);
       case "chip:permission": return this.openModePicker(cx);
       case "handoff:return": return this.returnToChat(cx);
@@ -2298,13 +2367,13 @@ export default class HerdrChat extends View {
 
   // ygg: черновик поля ввода (текст и картинки) переживает перезагрузку мода, «Обновить» и перезапуск Herdr:
   // пишется в data/chat-drafts/<chat>.json при каждом изменении, читается при открытии чата. Не отправляется.
-  draftFile() { return `${appHome()}/data/chat-drafts/${this.chat}.json`; }
+  draftFile(chat = this.chat) { return `${appHome()}/data/chat-drafts/${chat}.json`; }
   loadDraft(cx) {
     if (this.peekMode) return;
     this.draftSaved = null; // пока черновик не прочитан, не перезаписывать его пустым полем
     cx.spawn(async (cx) => {
       await exec("mkdir", ["-p", `${appHome()}/data/chat-drafts`]).catch(() => {});
-      const raw = await fs.readFile(this.draftFile(), "utf8").catch(() => "");
+      const raw = await readTextFile(this.draftFile()).catch(() => "");
       try {
         const d = raw ? JSON.parse(raw) : null;
         if (d && !this.composer.value && !this.composer.chips.length) {
@@ -2316,10 +2385,13 @@ export default class HerdrChat extends View {
       cx.notify();
     });
   }
+  draftJSON() {
+    const chips = this.composer.chips.filter((c) => !c.pending).map((c) => ({ path: c.path, size: c.size, label: c.label }));
+    return this.composer.value.trim() || chips.length ? JSON.stringify({ text: this.composer.value, chips }) : "{}";
+  }
   saveDraft() {
     if (this.peekMode || this.draftSaved == null) return;
-    const chips = this.composer.chips.filter((c) => !c.pending).map((c) => ({ path: c.path, size: c.size, label: c.label }));
-    const json = this.composer.value.trim() || chips.length ? JSON.stringify({ text: this.composer.value, chips }) : "{}";
+    const json = this.draftJSON();
     if (json === this.draftSaved) return;
     this.draftSaved = json;
     fs.writeFile(this.draftFile(), json).catch(() => {});
