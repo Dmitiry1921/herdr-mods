@@ -1107,7 +1107,15 @@ export default class YggSidebar extends View {
     if (narrow()) return this.rail(sections, tabTerms, ps, kids, t);
     // Заголовок группы: клик сворачивает всю группу (вся работа или все личные проекты разом), правый клик — настройки панели.
     // Свёрнутая группа показывает справа самое важное из своих сессий: ждущую или работающую видно и так.
+    // «Новый проект» — иконкой справа в первом заголовке, а не отдельной строкой над списком (пользователь, 07.12.2026).
+    const addProject = div().id("new-project").size(20).flex_none().flex().items_center().justify_center().rounded(5).cursor_pointer()
+      .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Новый проект. Клик — добавить папку")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); newProject(); })
+      .child(svg(`${ICONS}/folder-plus.svg`).size(14));
+    let first = true;
     const header = (g, list = []) => {
+      const add = first; first = false;
       const shut = this.groupsFolded().has(g);
       const lit = shut ? [...new Set(list.flatMap((r) => r.ss.flatMap((u) => u.items.map((i) => i.info.status)))
         .filter((x) => x === "working" || x === "blocked"))] : [];
@@ -1118,13 +1126,12 @@ export default class YggSidebar extends View {
         .child(g.toUpperCase())
         .child(svg(`${ICONS}/chevron-${shut ? "right" : "down"}.svg`).size(11).flex_none())
         .child(div().flex_1())
-        .child(this.slot(lit.length ? this.mark({ status: top(lit) }, false, t) : null));
+        .child(this.slot(lit.length ? this.mark({ status: top(lit) }, false, t) : null))
+        .when(add, (el) => el.child(addProject));
     };
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
-      .child(h_flex().px(8).pt(6).justify_end().flex_none().child(
-        div().id("new-project").px(8).h(26).flex().items_center().rounded(6).cursor_pointer()
-          .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(newProject)
-          .child("+ Новый проект")))
+      // Ни одного заголовка (проектов ещё нет) — кнопке негде встать, она отдельной строкой.
+      .when(!pinnedSorted.length && !sections.length, (el) => el.child(h_flex().px(8).pt(6).justify_end().flex_none().child(addProject)))
       .child(thin("ygg-list", v_flex().id("ygg-list").w_full().px(8).pb(14)
         .on_mouse_up("left", (_e, cx) => { if (this.drag) { this.drag = null; this.over = null; cx.notify(); } })
         .when(pinnedSorted.length > 0, (el) => el.child(header("Закреплённое"))
