@@ -857,7 +857,11 @@ export default class HerdrChat extends View {
     const s = this.store.state;
     if (this.switchingClaude && !this.switchingClaude.preparing &&
         (s.error || s.phase === "exited" || s.phase === "conflict" || s.dialog ||
-         (s.phase !== "starting" && !s.historyPending))) this.switchingClaude = null;
+         (s.phase !== "starting" && !s.historyPending))) {
+      const resume = this.switchingClaude.resume && !s.error && !s.dialog && !["exited", "conflict"].includes(s.phase);
+      this.switchingClaude = null;
+      if (resume && !this.store.working()) this.fire("send", { text: "Сессию перевели на другой аккаунт посреди хода, процесс перезапущен. Продолжи с того места, где остановился.", mode: "auto" }, cx);
+    }
     // A permission or questions card leaves the keyboard in the composer
     // (number keys, Enter and Esc answer while it's empty).
     this.dialog.sync(s.dialog);
@@ -1365,7 +1369,9 @@ export default class HerdrChat extends View {
   switchClaudeAccount(claudeProfile, cx) {
     if (this.switchingClaude) return;
     if (this.store.state.phase === "handoff" || this.handoff) return this.flash("Вернись из терминала Claude в чат, чтобы сменить аккаунт", cx);
-    const switching = this.switchingClaude = { preparing: true };
+    // ygg: работал — ход оборвётся остановкой процесса; под новым аккаунтом чат сам попросит продолжить (пользователь,
+    // 08.12.2026: «если сессия над чем то работает то ее прошлые шаги теряются»). Сделанные шаги копия переписки хранит.
+    const switching = this.switchingClaude = { preparing: true, resume: this.store.working() };
     this.flash(null, cx);
     cx.spawn(async (cx) => {
       let stopping = false;
