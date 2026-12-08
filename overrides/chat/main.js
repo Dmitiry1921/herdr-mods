@@ -2564,7 +2564,23 @@ export default class HerdrChat extends View {
     fs.writeFile(this.draftFile(), json).catch(() => {});
   }
 
-  render(cx) { return this.perf("render", () => renderScope(() => this.renderInner(cx))); }
+  // ygg: прошлая отрисовка упала — вложенные виды (блоки кода и markdown, this.codeViews), созданные в ней, GPUI
+  // уничтожил, а ссылки остались: каждая следующая падала с «this Entity has been released and can no longer be
+  // mounted», и чат застревал на ошибке (08.12.2026). Перед следующей отрисовкой мёртвые выбрасываются: set_props на
+  // уничтоженном бросает сразу. Вместо них — обычный markdown, пока синхронизация не создаст новые.
+  render(cx) {
+    if (this.renderBroke) this.dropDeadViews();
+    this.renderBroke = true;
+    const el = this.perf("render", () => renderScope(() => this.renderInner(cx)));
+    this.renderBroke = false;
+    return el;
+  }
+
+  dropDeadViews() {
+    for (const [k, v] of this.codeViews) {
+      try { v.entity.set_props(v.props); } catch { this.codeViews.delete(k); this.codeSel?.delete(k); }
+    }
+  }
 
   renderInner(cx) {
     this.saveDraft();
