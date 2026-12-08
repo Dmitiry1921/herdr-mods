@@ -385,6 +385,30 @@ export default class YggSidebar extends View {
     return ss.map((x) => (x.absent ? findSpace(x)?.id : x.id)).filter(Boolean);
   }
 
+  // Пустая вкладка «1» нового пространства: Herdr кладёт её в каждое (space.new), сессия открывается рядом второй
+  // вкладкой — кем угодно: панелью, окном «Новая сессия», Ariadne, Yggdrasil. Закрывается безымянная вкладка с одной
+  // оболочкой без программы, если в том же пространстве в течение 15 с после неё появился другой терминал и ей меньше
+  // 5 минут (пользователь, 08.12.2026: «опять появляется эта залупа с единицей»). Свой терминал, открытый руками, не
+  // трогается, если рядом сразу не открыли сессию.
+  sweepBlank(live, all) {
+    const now = Date.now();
+    if (now - (this.sweptAt ?? 0) < 1000) return;
+    this.sweptAt = now;
+    const shell = (a) => (a ?? []).length <= 2 && /(^|\/)-?(zsh|bash|fish|sh)$/.test(a?.[0] ?? "");
+    for (const sp of live) {
+      if (sp.machine || (sp.tabs ?? []).length < 2) continue;
+      const inSpace = all.filter((x) => x.labels?.["herdr.space"] === sp.id && x.state === "live");
+      for (const tab of sp.tabs) {
+        if (tab.named || tab.panes !== 1) continue;
+        const own = inSpace.filter((x) => x.labels?.["herdr.tab"] === tab.id);
+        const b = own[0];
+        if (own.length !== 1 || !shell(b.argv) || (b.foreground && !shell(b.foreground.argv)) || now - (b.created_ms ?? 0) > 300000) continue;
+        const next = inSpace.some((x) => x !== b && x.labels?.["herdr.tab"] !== tab.id && x.created_ms >= b.created_ms && x.created_ms - b.created_ms < 15000);
+        if (next) Promise.resolve().then(() => run("tab.close", { id: tab.id, confirmed: true }));
+      }
+    }
+  }
+
   // Меню проекта: объединить с другим, архив его сессий, разъединить, убрать пустой, файл настроек.
   // Высота окна считается заранее (menuHeight): всплывашка не растёт под содержимое.
   menuItems(r) {
@@ -1140,6 +1164,7 @@ export default class YggSidebar extends View {
       this.chatAccounts = shared("ygg.chatAccount") ?? {};
       this.retired = new Set(Object.values(this.claudeRoutes).flatMap((r) => r?.retired ?? []));
       this.openChats = new Set([...all.map((x) => x.labels?.["herdr-chat.chat"]), ...ps.map((p) => p.props?.chat)].filter(Boolean));
+      this.sweepBlank(spaces(), all);
       for (const p of ps) if (p.terminal && !tabTerms.has(p.tab)) { const x = all.find((y) => y.address === p.terminal); if (x) tabTerms.set(p.tab, [x]); }
       projects = this.cfg.projects ?? {};
       groups = [...(this.cfg.groups ?? [])];
