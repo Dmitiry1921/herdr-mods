@@ -40,8 +40,51 @@ for (const e of ["pcm", "txt", "stop", "done", "err", "lvl", "live"]) fs.rmSync(
   }
 }
 
-const port = 47600 + Math.floor(Math.random() * 300);
-const server = spawn("whisper-server", ["-m", MODEL, "-l", "ru", "-t", String(Math.max(4, Math.min(8, os.availableParallelism() - 2))), "--host", "127.0.0.1", "--port", String(port)], { env, stdio: "ignore" });
+// Один whisper-server на все диктовки (пользователь, 08.12.2026: «не первый раз — сделай стабильно»). Раньше каждая
+// запускала свой и грузила модель 1,6 ГБ: две диктовки сразу или холодный диск — сервер не успевал за 12 с, и запись
+// падала с «Не поднялся whisper-server». Теперь: server.json — порт и pid общего; поднимает его первая диктовка под
+// замком (server.lock), остальные ждут его до минуты; отдельный сторож гасит сервер через 10 минут без диктовок
+// (server.used — когда им пользовались).
+const DIR = base.slice(0, base.lastIndexOf("/"));
+const SRV = `${DIR}/server.json`, USED = `${DIR}/server.used`, LOCK = `${DIR}/server.lock`;
+const touch = () => { try { fs.writeFileSync(USED, String(Date.now())); } catch {} };
+const alive = async (p) => { try { await fetch(`http://127.0.0.1:${p}/`, { signal: AbortSignal.timeout(5000) }); return true; } catch { return false; } };
+const REAPER = `const fs=require("fs");const [srv,used,pid]=process.argv.slice(1);setInterval(()=>{let s=null;try{s=JSON.parse(fs.readFileSync(srv,"utf8"))}catch{}
+if(!s||String(s.pid)!==pid)process.exit(0);let m=0;try{m=fs.statSync(used).mtimeMs}catch{}let gone=false;try{process.kill(+pid,0)}catch{gone=true}
+if(gone||Date.now()-m>600000){try{process.kill(+pid)}catch{}try{fs.rmSync(srv)}catch{}process.exit(0)}},30000);`;
+async function ensureServer() {
+  const until = Date.now() + 60000;
+  while (Date.now() < until) {
+    let cur = null;
+    try { cur = JSON.parse(fs.readFileSync(SRV, "utf8")); } catch {}
+    // процесс сервера жив — он наш: занятый распознаванием отвечает не сразу, ждать, а не поднимать второй
+    let pidAlive = false;
+    if (cur?.pid) { try { process.kill(cur.pid, 0); pidAlive = true; } catch {} }
+    if (cur?.port && pidAlive) {
+      if (await alive(cur.port)) { touch(); return cur.port; }
+      await sleep(300);
+      continue;
+    }
+    let fd = null;
+    try { fd = fs.openSync(LOCK, "wx"); } catch {
+      // поднимает другая диктовка; замок старше 90 с — брошенный
+      try { if (Date.now() - fs.statSync(LOCK).mtimeMs > 90000) fs.rmSync(LOCK, { force: true }); } catch {}
+      await sleep(200);
+      continue;
+    }
+    try {
+      const port = 47600 + Math.floor(Math.random() * 300);
+      const srv = spawn("whisper-server", ["-m", MODEL, "-l", "ru", "-t", String(Math.max(4, Math.min(8, os.availableParallelism() - 2))), "--host", "127.0.0.1", "--port", String(port)], { env, stdio: "ignore", detached: true });
+      srv.unref();
+      fs.writeFileSync(SRV, JSON.stringify({ port, pid: srv.pid, at: Date.now() }));
+      touch();
+      spawn(process.execPath, ["-e", REAPER, SRV, USED, String(srv.pid)], { stdio: "ignore", detached: true }).unref();
+      while (Date.now() < until && srv.exitCode === null) { if (await alive(port)) return port; await sleep(150); }
+    } finally { try { fs.closeSync(fd); } catch {} fs.rmSync(LOCK, { force: true }); }
+  }
+  return null;
+}
+let port = null;
 const ding = (name) => new Promise((r) => { const p = spawn("afplay", ["-v", "0.5", `/System/Library/Sounds/${name}.aiff`], { stdio: "ignore" }); p.on("exit", r); p.on("error", r); });
 // Микрофон — сразу. Раньше сначала ждали конца звука Tink (afplay 1,4 с), а холодный микрофон открывается до 4 с:
 // кнопка уже показывала запись, а первые слова не писались вовсе (пользователь, 07.12.2026). Теперь Tink звучит,
@@ -65,11 +108,10 @@ let muteFrom = 0, muteTo = 0;
   }
 })();
 // Убили нас — не оставлять микрофон и сервер работать без хозяина.
-for (const sig of ["SIGTERM", "SIGHUP", "SIGINT"]) process.on(sig, () => { try { mic.kill("SIGINT"); } catch {} try { server.kill(); } catch {} process.exit(1); });
+for (const sig of ["SIGTERM", "SIGHUP", "SIGINT"]) process.on(sig, () => { try { mic.kill("SIGINT"); } catch {} process.exit(1); });
 const end = async (err) => {
   if (!process.env.DICTATE_FILE) await ding(err ? "Basso" : "Pop");
   if (err) put("err", err);
-  try { server.kill(); } catch {}
   try { mic.kill("SIGINT"); } catch {}
   fs.rmSync(`${base}.pcm`, { force: true });
   fs.rmSync(`${base}.lvl`, { force: true });
@@ -130,7 +172,11 @@ async function hear(pcm, best = false) {
   if (best) form.append("beam_size", "5");
   const ask = async (prompt) => {
     form.set("prompt", prompt);
-    const r = await fetch(`http://127.0.0.1:${port}/inference`, { method: "POST", body: form });
+    touch();
+    let r;
+    // общий сервер мог погаснуть (сторож, сбой) — поднять заново и повторить один раз
+    try { r = await fetch(`http://127.0.0.1:${port}/inference`, { method: "POST", body: form }); }
+    catch { port = (await ensureServer()) ?? port; r = await fetch(`http://127.0.0.1:${port}/inference`, { method: "POST", body: form }); }
     return (await r.text()).replace(/\[[^\]]*\]/g, "").replace(/\s+/g, " ").trim();
   };
   let t = await ask(join(HINT, done.slice(-200)));
@@ -191,10 +237,9 @@ setInterval(() => {
   try { put("lvl", levels.map((x) => x.toFixed(2)).join(",")); } catch {}
 }, 80).unref();
 
-// Модель грузится около секунды: пока её нет, запись уже идёт.
-let up = false;
-for (let i = 0; i < 120 && !up; i++) { try { await fetch(`http://127.0.0.1:${port}/`); up = true; } catch { await sleep(100); } }
-if (!up) await end("Не поднялся whisper-server");
+// Сервер общий: обычно уже поднят. Пока поднимается (холодный — до минуты), запись уже идёт и потом распознаётся.
+port = await ensureServer();
+if (!port) await end("Не поднялся whisper-server за минуту");
 
 let last = 0, from = 0;
 // Сначала дописать готовые фразы (каждая — один раз), потом текущую. Показывается готовое + текущее.
