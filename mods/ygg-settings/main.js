@@ -6,7 +6,7 @@ import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import { spaces, theme, home, appHome, readTextFile, writeTextFile, props, closeOverlay, run, updates, hc, terminals, setShared, exec, checking } from "herdr";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
-import { PRIMARY, PROFILES_KEY, accountFor, accountId, accountKey, claudeEnvArgs, claudeSubscriptionActive, parseProfiles, profilesFile } from "./claude-profiles.mjs";
+import { PRIMARY, PROFILES_KEY, accountFor, accountId, accountKey, claudeEnvArgs, claudeSubscriptionActive, parseProfiles, profilePath, profilesFile } from "./claude-profiles.mjs";
 
 // Прокрутка с тонким полупрозрачным ползунком (2 px). Ширину встроенной полосы gpui задать не даёт, а смещение не отдаёт,
 // поэтому прокрутка своя, как в ленте чата: колесо и трекпад двигают содержимое, ползунок рисуется по тем же числам.
@@ -86,7 +86,28 @@ export default class Settings extends View {
     });
   }
 
+  // Окно автосжатия Claude — одно на все аккаунты (пользователь, 08.12.2026: «400к максимум, глобально на все аккаунты»).
+  // Claude хранит autoCompactWindow в settings.json своей папки, у каждого аккаунта Herdr она своя, и аккаунт без него
+  // работал с окном 1M. Всем аккаунтам Herdr — значение основного (~/.claude/settings.json), без него — 400 000.
+  async syncAutoCompact() {
+    let want = 400000;
+    try { want = JSON.parse((await readTextFile(`${home()}/.claude/settings.json`)) ?? "{}")?.autoCompactWindow ?? want; } catch {}
+    for (const { id } of this.claudeProfiles) {
+      if (!id) continue;
+      const file = `${profilePath(appHome(), id)}/settings.json`;
+      try {
+        const raw = await readTextFile(file).catch(() => null);
+        const cfg = raw ? JSON.parse(raw) : {};
+        if (cfg.autoCompactWindow === want) continue;
+        cfg.autoCompactWindow = want;
+        await fs.mkdir(profilePath(appHome(), id), { recursive: true });
+        await writeTextFile(file, `${JSON.stringify(cfg, null, 2)}\n`, raw ?? null);
+      } catch {}
+    }
+  }
+
   checkClaudeAuth(cx) {
+    this.syncAutoCompact().catch(() => {});
     cx.spawn(async (cx) => {
       const app = appHome();
       const command = await claudeCommand(app).catch(() => "claude");
@@ -123,6 +144,7 @@ export default class Settings extends View {
     await writeTextFile(file, `${JSON.stringify(profiles, null, 2)}\n`, raw);
     this.claudeProfiles = profiles;
     setShared(PROFILES_KEY, profiles);
+    if (add) this.syncAutoCompact().catch(() => {}); // новый аккаунт — сразу с тем же окном автосжатия
     return profile;
   }
 
