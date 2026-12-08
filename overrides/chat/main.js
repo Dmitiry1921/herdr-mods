@@ -26,7 +26,7 @@
 //   handoff:return|show|close|cancel (the hand-off banner), conflict:go|take
 
 import { modeList, modeLook } from "./modes.js";
-import { View, div } from "gpui-kit";
+import { View, div, Background } from "gpui-kit";
 import { fps_monitor } from "gpui-fps";
 import { v_flex, h_flex, Popup } from "gpui-base";
 import { agents, appHome, closeOverlay, exec, hc, home, nextCommand, notify, openOverlay, props, readTextFile, run, settings, setShared, shared, theme, updates, window as appWindow, writeTextFile } from "herdr";
@@ -2682,7 +2682,9 @@ export default class HerdrChat extends View {
       .child(div().relative().flex_1().min_h(0).flex().flex_col()
         .child(timeline)
         // Scrolled up: a band of background at the bottom edge, so ↓ Latest sits on it, never on text.
-        .when(!this.timeline.sticky, (e) => e.child(div().absolute().bottom(0).left(0).right(0).h(16).bg(alpha(t.background, 0.92)))))
+        // ygg: плавная тень снизу вверх вместо полосы 16 px с жёсткой кромкой, текст под ней читается (пользователь, 08.12.2026)
+        .when(!this.timeline.sticky, (e) => e.child(div().absolute().bottom(0).left(0).right(0).h(44)
+          .bg(Background.linear_gradient(0, Background.stop(alpha(t.background, 0.8), 0), Background.stop(alpha(t.background, 0), 1))))))
       // ↓ Latest sits on the timeline's bottom edge, over the gap above the composer, not the text.
       // pt: room between the last output and the composer (feedback row 5)
       .child(div().relative().flex_none().pt(20).pb(6).child(this.column(bottom))
