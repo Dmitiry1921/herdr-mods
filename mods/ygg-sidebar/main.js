@@ -90,6 +90,10 @@ const LINE = "#3d3d40";
 const ROW = 28;
 const STUB = 14; // середина строки: туда приходит ветка
 // Семантика Yggdrasil: работает синий, ждёт тебя жёлтый, готово зелёный, простой серый.
+// Значок PR у сессии, как в приложении Claude: есть открытый — открытый, иначе черновик, иначе влит, иначе закрыт.
+// Цвета — GitHub (открыт зелёный, влит фиолетовый), как у Claude; черновик и закрытый — как в ygg-panel.
+const PR = { OPEN: ["git-pull-request", "#3fb950", "открыт"], DRAFT: ["git-pull-request-draft", "#9fadbc", "черновик"],
+  MERGED: ["git-merge", "#a371f7", "влит"], CLOSED: ["git-pull-request-closed", "#f87168", "закрыт"] };
 const C = { working: "#579dff", blocked: "#e5b45b", done: "#2abb7f", idle: "#9fadbc", error: "#dc4136" }; // error — тон bad Yggdrasil
 // Машина: доступна зелёный, отвалилась красный, подключается серый.
 const M = { ready: ["#2abb7f", "доступен"], unavailable: ["#f87168", "недоступен"], loading: ["#9fadbc", "подключается"] };
@@ -315,9 +319,39 @@ export default class YggSidebar extends View {
       .child(this.withGlobe(div().flex_none().opacity(0.55).child(this.agentIcon(e.kind, t)), remote ? sp.machine : null, t))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(label(e.title, e.kind)))
       .when(Boolean(profile), (el) => el.child(div().max_w(64).truncate().text_size(10).text_color(t.dim).child(profile.name)))
+      .children([this.prBadge(`ext-${e.id}`, e.prs, t)].filter(Boolean))
       .child(this.slot(busy ? div().id(`busy-${e.id}`).tooltip("Открыта в приложении Claude. Клик — копия здесь")
         .child(svg(`${ICONS}/app-window.svg`).size(12).text_color(C.working)) : null));
     return v_flex().relative().child(this.branch(last)).child(row);
+  }
+
+  // PR сессии по её id: список внешних сессий знает их у всех (и у открытых чатов, и у вкладок).
+  chatSidOf(chat) {
+    if (!chat) return null;
+    return this.chatIds?.get(chat) ?? (this.ext?.mac?.known ?? []).find((k) => typeof k !== "string" && k.chat === chat)?.id ?? null;
+  }
+
+  prsFor(id) {
+    if (!id) return null;
+    if (this.prsRaw !== this.ext) {
+      this.prsRaw = this.ext;
+      const all = [...(this.ext?.mac?.items ?? []), ...Object.values(this.ext?.machines ?? {}).flatMap((m) => m?.items ?? [])];
+      this.prsMap = new Map(all.filter((e) => e.prs?.length).map((e) => [e.id, e.prs]));
+    }
+    return this.prsMap.get(id) ?? null;
+  }
+
+  prBadge(key, prs, t) {
+    if (!prs?.length) return null;
+    const state = ["OPEN", "DRAFT", "MERGED", "CLOSED"].find((st) => prs.some((x) => x.state === st)) ?? "OPEN";
+    const [ico, color] = PR[state];
+    const main = [...prs].reverse().find((x) => x.state === state) ?? prs.at(-1);
+    const tip = prs.map((x) => `#${x.n} — ${PR[x.state]?.[2] ?? "состояние неизвестно"}`).join("\n") + `\nКлик — открыть #${main.n}`;
+    return h_flex().id(`pr-${key}`).flex_none().gap(3).items_center().cursor_pointer().tooltip(tip)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); if (main.url) exec("open", [main.url]).catch(() => {}); })
+      .child(svg(`${ICONS}/${ico}.svg`).size(13).text_color(color))
+      .when(prs.length > 1, (el) => el.child(div().text_size(11).text_color(t.dim).child(String(prs.length))));
   }
 
   fold(key, cx) {
@@ -991,6 +1025,7 @@ export default class YggSidebar extends View {
       .child(div().flex_1().min_w(0).truncate().text_color(sleeping ? t.dim : t.foreground).child(label(this.tabName(tab, info), info.kind)))
       .when(Boolean(profile) && !flat, (el) => el.child(div().max_w(64).truncate().text_size(10).text_color(t.dim).child(profile.name)))
       .when(flat, (el) => el.child(div().flex_none().max_w(90).truncate().text_size(11).text_color(t.dim).child((this.cfg.projects?.[s.name]?.alias) ?? s.name)))
+      .children([this.prBadge(`${flat ? "pin" : "ses"}-${tab.id}`, this.prsFor(info.sleepId ?? this.chatSidOf(info.chatId)), t)].filter(Boolean))
       .child(div().id(`st-${flat ? "pin" : "ses"}-${tab.id}`).flex_none().tooltip(tip).child(this.slot(mk)))
       .when(this.hovered === pkey, (el) => el.child(this.actions([this.pinButton(pkey, t, true)], tab.active && s.active ? t.selected : t.hover, Boolean(mk))));
     if (flat) return row;

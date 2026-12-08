@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 
 const H = os.homedir();
 const APP = process.env.HERDR_APP_HOME ?? path.join(H, ".config/herdr-app");
@@ -62,6 +62,8 @@ function codex(desktop, projects) {
 
 // Сессии, которые пользователь заархивировал в приложениях Claude и Codex: их спящие вкладки панель закрывает.
 const gone = [];
+// Пул-реквесты сессий приложения Claude (поле prs его записи) — и архивных: копия на другом аккаунте наследует их от исходной.
+const appPrs = new Map();
 
 function claude() {
   const root = path.join(H, "Library/Application Support/Claude/claude-code-sessions");
@@ -78,6 +80,7 @@ function claude() {
         const s = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
         const at = s.lastActivityAt ?? s.createdAt ?? 0;
         if (s.cliSessionId) cli.set(s.sessionId, s.cliSessionId);
+        if (s.cliSessionId && s.prs?.length) appPrs.set(s.cliSessionId, s.prs.map((x) => ({ n: x.prNumber, repo: x.repo, url: x.url, state: x.state })));
         if (s.isArchived && s.cliSessionId) gone.push(s.cliSessionId);
         if (s.isArchived || at < since || !s.cliSessionId || !s.cwd) continue;
         out.push({ kind: "claude", id: s.cliSessionId, title: s.title || "Без названия", cwd: s.cwd, at, born: s.createdAt ?? at, busy: running.has(s.cliSessionId), from: s.spawnedFrom?.sessionId ?? null });
@@ -148,6 +151,81 @@ function lastWrite(file, size) {
     return m ? Date.parse(m) || null : null;
   } catch { return null; }
 }
+// Пул-реквесты из переписки: Claude Code пишет запись pr-link (номер, ссылка, репозиторий), когда сессия создаёт или
+// находит PR, — по ней приложение Claude рисует значок PR у сессии (пользователь, 08.12.2026: «хочу аналогично Claude»).
+// Переписки бывают в сотни МБ: дочитываем с места, где остановились (~/.cache/ygg-prlinks.json).
+const LINKS = path.join(H, ".cache/ygg-prlinks.json");
+let linkCache = null, linkDirty = false;
+function prLinks(file, size) {
+  linkCache ??= (() => { try { return JSON.parse(fs.readFileSync(LINKS, "utf8")); } catch { return {}; } })();
+  let c = linkCache[file];
+  if (!c || c.size > size) c = { size: 0, prs: [] };
+  if (c.size < size) {
+    const fd = fs.openSync(file, "r");
+    try {
+      const CH = 8 << 20, b = Buffer.alloc(CH);
+      let pos = c.size, carry = "";
+      while (pos < size) {
+        const n = fs.readSync(fd, b, 0, Math.min(CH, size - pos), pos);
+        if (!n) break;
+        pos += n;
+        const text = carry + b.subarray(0, n).toString("latin1"); // номера и ссылки — ASCII
+        const cut = text.lastIndexOf("\n");
+        for (const m of (cut < 0 ? "" : text.slice(0, cut)).matchAll(/"type":"pr-link"[^\n]*?"prNumber":(\d+),"prUrl":"([^"]+)","prRepository":"([^"]+)"/g))
+          if (!c.prs.some((x) => x.n === +m[1] && x.repo === m[3])) c.prs.push({ n: +m[1], url: m[2], repo: m[3] });
+        carry = cut < 0 ? text : text.slice(cut + 1);
+        if (carry.length > CH) carry = "";
+      }
+      c.size = pos - Buffer.byteLength(carry, "latin1");
+    } finally { fs.closeSync(fd); }
+    linkCache[file] = c;
+    linkDirty = true;
+  }
+  return c.prs;
+}
+
+// Состояние PR — из gh (кеш ~/.cache/ygg-prstate.json): открытые и неизвестные освежаются раз в 2 минуты отдельным
+// процессом в фоне, панель не ждёт сети; влитые и закрытые не меняются.
+const STATES = path.join(H, ".cache/ygg-prstate.json");
+function prStates(prs) {
+  let cache = {};
+  try { cache = JSON.parse(fs.readFileSync(STATES, "utf8")); } catch {}
+  const stale = prs.filter((x) => { const c = cache[`${x.repo}#${x.n}`]; return !c || ((c.state === "OPEN" || c.state === "DRAFT") && Date.now() - c.at > 120000); });
+  if (stale.length) {
+    const lock = `${STATES}.lock`;
+    let busy = false;
+    try { busy = Date.now() - fs.statSync(lock).mtimeMs < 90000; } catch {}
+    if (!busy) {
+      try {
+        fs.writeFileSync(lock, String(process.pid));
+        spawn(process.execPath, [new URL(import.meta.url).pathname, "--pr-refresh", JSON.stringify([...new Set(stale.map((x) => `${x.repo}#${x.n}`))])],
+          { detached: true, stdio: "ignore", env: { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/bin:${H}/.local/bin:/usr/bin:/bin` } }).unref();
+      } catch {}
+    }
+  }
+  return cache;
+}
+if (process.argv[2] === "--pr-refresh") {
+  const want = JSON.parse(process.argv[3] ?? "[]");
+  let cache = {};
+  try { cache = JSON.parse(fs.readFileSync(STATES, "utf8")); } catch {}
+  const byRepo = new Map();
+  for (const k of want) { const [repo, n] = k.split("#"); byRepo.set(repo, [...(byRepo.get(repo) ?? []), +n]); }
+  const st = (p) => (p.state === "OPEN" && p.isDraft ? "DRAFT" : p.state);
+  for (const [repo, ns] of byRepo) {
+    try {
+      const list = JSON.parse(execFileSync("gh", ["pr", "list", "-R", repo, "--state", "all", "--limit", "300", "--json", "number,state,isDraft"], { timeout: 20000 }));
+      for (const p of list) if (ns.includes(p.number) || cache[`${repo}#${p.number}`]) cache[`${repo}#${p.number}`] = { state: st(p), at: Date.now() };
+      for (const n of ns.filter((n) => !list.some((p) => p.number === n)).slice(0, 20)) {
+        try { const p = JSON.parse(execFileSync("gh", ["pr", "view", String(n), "-R", repo, "--json", "number,state,isDraft"], { timeout: 15000 })); cache[`${repo}#${n}`] = { state: st(p), at: Date.now() }; } catch {}
+      }
+    } catch {}
+  }
+  try { fs.mkdirSync(path.dirname(STATES), { recursive: true }); fs.writeFileSync(STATES, JSON.stringify(cache)); } catch {}
+  try { fs.rmSync(`${STATES}.lock`, { force: true }); } catch {}
+  process.exit(0);
+}
+
 // Бриф продолжения от Yggdrasil («🗄 Yggdrasil · продолжение KEY. Работу по KEY вела сессия «KEY: суть» …») — не название:
 // из него — название прежней сессии, иначе ключ задачи (сессия Yggdrasil, 08.12.2026: все копии звались «🗄 Yggdrasil · продолжение…»).
 function briefTitle(first) {
@@ -272,6 +350,23 @@ const here = (desktop = desktopState(), extra = []) => {
     if (uniq.length < 2) continue;
     const best = uniq.reduce((a, b) => (lastOf.get(b) > lastOf.get(a) ? b : a));
     for (const c of uniq) if (c !== best) stale.add(c);
+  }
+  // PR сессии: свои (приложение Claude, записи pr-link в переписке) и исходной, если это её копия на другом аккаунте.
+  const origsOf = new Map();
+  for (const [orig, copy] of copyOf) origsOf.set(copy, [...(origsOf.get(copy) ?? []), orig]);
+  const allPrs = [];
+  for (const e of items) {
+    if (e.kind !== "claude") continue;
+    let list = [...(appPrs.get(e.id) ?? []), ...(origsOf.get(e.id) ?? []).flatMap((o) => appPrs.get(o) ?? [])];
+    if (e.file) { try { list.push(...prLinks(e.file, fs.statSync(e.file).size)); } catch {} }
+    const seen = new Set();
+    list = list.filter((x) => x?.n && x.repo && !seen.has(`${x.repo}#${x.n}`) && seen.add(`${x.repo}#${x.n}`));
+    if (list.length) { e.prs = list; allPrs.push(...list); }
+  }
+  if (linkDirty) try { fs.mkdirSync(path.dirname(LINKS), { recursive: true }); fs.writeFileSync(LINKS, JSON.stringify(linkCache)); } catch {}
+  if (allPrs.length) {
+    const cache = prStates(allPrs);
+    for (const e of items) if (e.prs) e.prs = e.prs.map((x) => ({ n: x.n, url: x.url, state: cache[`${x.repo}#${x.n}`]?.state ?? x.state ?? null }));
   }
   return { items: items.filter((e) => !retired.has(e.file ? path.basename(e.file, ".jsonl") : e.id) && !stale.has(e.id)), projects, gone, known: chats, routes, home: H,
     roots: roots([...items.map((e) => e.cwd), ...projects.map((p) => p.folder), ...extra]) };
