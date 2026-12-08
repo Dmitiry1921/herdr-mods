@@ -11,6 +11,7 @@ import { alpha, icon, spinner, MOD } from "./util.js";
 
 const RUN = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); exec "${n:-node}" "$0" "$@"';
 export const BAR = { w: 296, h: 40 }, BOX = { w: 440, h: 156 };
+export const quoteCmdFile = (chat) => `${appHome()}/data/herdr-chat/quote-cmd/${chat}.json`;
 
 // Черновик ответа на кусок: окошко — всплывающее, клик мимо его закрывает, и набранное (три абзаца) пропадало
 // (пользователь, 07.12.2026). Текст держится в shared по чату и цитате; та же цитата открывается с ним снова.
@@ -37,9 +38,16 @@ export class QuoteBar {
   }
 
   // Черновик стирает чат, когда забрал ответ (main.js takeQuote): не забрал — текст остаётся, «Продолжить ответ» вернёт.
+  // Команда — и в shared, и в файл (quoteCmdFile): shared из всплывашки чат видел только на следующем событии ввода —
+  // Enter в окошке «ничего не делал», цитата появлялась со вторым выделением (пользователь, 08.12.2026). Файл чат
+  // читает сам, пока ждёт ответа. Окно закрывается, когда файл записан.
   send(reply) {
-    setShared("ygg.quoteCmd", { chat: this.p.chat, text: this.p.text, reply, n: Date.now() });
-    closeOverlay(props()?.overlay);
+    const cmd = { chat: this.p.chat, text: this.p.text, reply, n: Date.now() };
+    setShared("ygg.quoteCmd", cmd);
+    const file = quoteCmdFile(this.p.chat);
+    fs.mkdir(file.slice(0, file.lastIndexOf("/")), { recursive: true })
+      .then(() => fs.writeFile(file, JSON.stringify(cmd))).catch(() => {})
+      .finally(() => closeOverlay(props()?.overlay));
   }
 
   open(dictate) {

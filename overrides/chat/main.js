@@ -45,7 +45,7 @@ import { lineOf, planProgress, row, samePlan } from "./cards.js";
 import { buildRows, cardLive, defaultOpen, groupCards } from "./rows.js";
 import { space } from "./space.js";
 import { setOnSelect } from "./rich.js";
-import { BAR, QuoteBar } from "./quotebar.js";
+import { BAR, QuoteBar, quoteCmdFile } from "./quotebar.js";
 import { branchChip, emptyState, footerControls, planStrip, queueChips, queueLabels, widgetTray } from "./chrome.js";
 import { openFile } from "./files.js";
 import { Composer } from "./composer.js";
@@ -377,6 +377,7 @@ export default class HerdrChat extends View {
   tick(cx) {
     // ygg: ответ из окошка цитаты — и здесь, а не только в отрисовке: без перерисовки он не доходил до поля ввода
     this.takeQuote(cx);
+    this.pollQuoteFile(cx);
     if (!this.peekMode && !this.findPlace()) this.lookupPlace(cx);
     this.applyZoom();
     if (this.store.loaded && !this.sub) this.renameTab();
@@ -1743,13 +1744,21 @@ export default class HerdrChat extends View {
       if (n !== this.quoteSeq) return;
       if (this.quoteOverlay) closeOverlay(this.quoteOverlay);
       this.quoteOverlay = openOverlay({ mod: MOD, kind: "popup", width: BAR.w, height: BAR.h, at, props: { quoteBar: { chat: this.chat, text, at } } });
+      this.quoteWatchUntil = Date.now() + 3600000;
       // Herdr рисует новое окно-всплывашку только на следующем событии ввода: без толчка она появлялась после
       // прокрутки колесом. Смена shared перерисовывает все моды, а с ними и окно.
       for (const ms of [16, 120]) { await cx.sleep(ms); setShared("ygg.quoteTick", Date.now()); }
     });
   }
-  takeQuote(cx) {
-    const cmd = shared("ygg.quoteCmd");
+  // Команду из окошка цитаты читает и из файла (quotebar.js send), пока окошко открывали за последний час.
+  pollQuoteFile(cx) {
+    if (!this.quoteWatchUntil || Date.now() > this.quoteWatchUntil || this.quoteReading) return;
+    this.quoteReading = true;
+    fs.readFile(quoteCmdFile(this.chat), "utf8").then((raw) => { this.takeQuote(cx, JSON.parse(raw)); })
+      .catch(() => {}).finally(() => { this.quoteReading = false; });
+  }
+  takeQuote(cx, fromFile = null) {
+    const cmd = fromFile ?? shared("ygg.quoteCmd");
     if (!cmd || cmd.chat !== this.chat || cmd.n === this.lastQuote || cmd.n < (this.bornAt ??= Date.now())) return;
     this.lastQuote = cmd.n;
     // ответ забран — черновик окошка цитаты больше не нужен (quotebar.js draftKey)
