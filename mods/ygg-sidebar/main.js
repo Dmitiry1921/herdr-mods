@@ -1178,7 +1178,9 @@ export default class YggSidebar extends View {
     const fresh = this.memo && !this.menu && !this.smenu && !this.popup;
     const reuse = fresh && ((this.hoverOnly && t0 - this.memo.at < 1500) || t0 - this.memo.at < 400);
     // досчитать, когда пройдёт окно (таймер в init): иначе последнее изменение статуса так и не дорисуется
-    if (reuse && !this.hoverOnly) this.memoDirty = true;
+    // и при наведении тоже: вкладка, закрывшаяся под курсором, висела в списке до следующего события («⌘ 1» в Ariadne
+    // через 4 с после закрытия; пользователь, 08.12.2026)
+    if (reuse) this.memoDirty = true;
     this.hoverOnly = false;
     let ps, all, tabTerms, kids, projects, groups, live, sp, rows, sections, pinnedSorted;
     if (reuse) ({ ps, all, tabTerms, kids, projects, groups, live, sp, rows, sections, pinnedSorted } = this.memo);
