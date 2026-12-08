@@ -16,6 +16,12 @@ const PATH = `/opt/homebrew/bin:/usr/local/bin:${H}/.local/bin:/usr/bin:/bin`;
 const env = { ...process.env, PATH };
 // DICTATE_FILE: вместо микрофона файл в реальном времени (проверка без голоса).
 const MODEL = `${H}/.cache/whisper-cpp/ggml-large-v3-turbo.bin`;
+// Детектор речи Silero: в модель попадает только голос. На шуме пауз whisper выдумывал титры субтитров («Редактор
+// субтитров А.Семкин Корректор А.Егорова» — на розовом шуме 3 из 3, с детектором пусто; пользователь, 08.12.2026).
+// Файл ~1 МБ, качается при первом запуске сервера; не скачался — сервер без детектора, остаётся фильтр junk.
+const VAD = `${H}/.cache/whisper-cpp/ggml-silero-v5.1.2.bin`;
+const VAD_URL = "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin";
+const SERVER_REV = 2; // меняется с флагами сервера: общий сервер со старыми флагами заменяется
 const RATE = 16000, BYTES = 2; // моно, 16 бит
 const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms));
 // Термины, которые whisper без подсказки пишет по-русски («Гербер», «Клод», «России» вместо Yggdrasil). Свои — по строке
@@ -28,7 +34,8 @@ fs.mkdirSync(base.slice(0, base.lastIndexOf("/")), { recursive: true });
 let words = GLOSSARY;
 try { words = [...new Set([...GLOSSARY, ...fs.readFileSync(`${base.slice(0, base.lastIndexOf("/"))}/glossary.txt`, "utf8").split(/[\n,]/).map((w) => w.trim()).filter(Boolean)])]; } catch {}
 // Пример фразы с терминами сильнее голого списка: whisper подражает стилю подсказки.
-const HINT = `В Herdr открыл чат Claude, в Yggdrasil задача из Jira, PR в Bitbucket. Термины: ${words.join(", ")}.`;
+// Без «Термины:» — на шуме whisper повторял это слово («Терминат, Терминат…», «Термина: Девчонкин, Казахстан»).
+const HINT = `В Herdr открыл чат Claude, в Yggdrasil задача из Jira, PR в Bitbucket. Ещё говорю про ${words.join(", ")}.`;
 for (const e of ["pcm", "txt", "stop", "done", "err", "lvl", "live"]) fs.rmSync(`${base}.${e}`, { force: true });
 // Брошенные записи: процесс убили снаружи (Herdr перезагрузил мод, таймаут exec), а ffmpeg писал дальше — файлы
 // по 2–3 ГБ за сутки. Идущая запись дописывается каждую секунду, так что всё, что не менялось час, — мусор.
@@ -60,6 +67,13 @@ async function ensureServer() {
     // процесс сервера жив — он наш: занятый распознаванием отвечает не сразу, ждать, а не поднимать второй
     let pidAlive = false;
     if (cur?.pid) { try { process.kill(cur.pid, 0); pidAlive = true; } catch {} }
+    // сервер старой версии (без детектора речи) — погасить, поднимется новый
+    if (cur?.port && pidAlive && cur.rev !== SERVER_REV && !(cur.rev === 0 && !fs.existsSync(VAD))) {
+      try { process.kill(cur.pid); } catch {}
+      fs.rmSync(SRV, { force: true });
+      await sleep(300);
+      continue;
+    }
     if (cur?.port && pidAlive) {
       if (await alive(cur.port)) { touch(); return cur.port; }
       await sleep(300);
@@ -74,9 +88,18 @@ async function ensureServer() {
     }
     try {
       const port = 47600 + Math.floor(Math.random() * 300);
-      const srv = spawn("whisper-server", ["-m", MODEL, "-l", "ru", "-t", String(Math.max(4, Math.min(8, os.availableParallelism() - 2))), "--host", "127.0.0.1", "--port", String(port)], { env, stdio: "ignore", detached: true });
+      if (!fs.existsSync(VAD)) {
+        try {
+          const r = await fetch(VAD_URL, { signal: AbortSignal.timeout(20000) });
+          const b = Buffer.from(await r.arrayBuffer());
+          if (r.ok && b.length > 500000) { fs.writeFileSync(`${VAD}.tmp`, b); fs.renameSync(`${VAD}.tmp`, VAD); }
+        } catch {}
+      }
+      const vad = fs.existsSync(VAD) ? ["--vad", "-vm", VAD] : [];
+      const srv = spawn("whisper-server", ["-m", MODEL, "-l", "ru", "-t", String(Math.max(4, Math.min(8, os.availableParallelism() - 2))), ...vad, "--host", "127.0.0.1", "--port", String(port)], { env, stdio: "ignore", detached: true });
       srv.unref();
-      fs.writeFileSync(SRV, JSON.stringify({ port, pid: srv.pid, at: Date.now() }));
+      // без детектора — rev 0: заменится, когда файл детектора появится; скачать снова — при следующем запуске сервера
+      fs.writeFileSync(SRV, JSON.stringify({ port, pid: srv.pid, at: Date.now(), rev: vad.length ? SERVER_REV : 0 }));
       touch();
       spawn(process.execPath, ["-e", REAPER, SRV, USED, String(srv.pid)], { stdio: "ignore", detached: true }).unref();
       while (Date.now() < until && srv.exitCode === null) { if (await alive(port)) return port; await sleep(150); }
@@ -202,7 +225,7 @@ const JUNK = [
 ];
 const junk = (t) => JUNK.reduce((s, re) => s.replace(re, " "), t).replace(/\s+/g, " ").replace(/\s+([,.!?…])/g, "$1").trim();
 // Частые промахи по терминам, которые подсказка не всегда исправляет.
-const FIXES = [[/\b(Clod|Clode|Claud|Klod)\b/g, "Claude"], [/(^|[^\p{L}])Клоу?д(а|у|ом|е)?(?![\p{L}])/gu, "$1Claude"],
+const FIXES = [[/\b(Clod|Clodd|Clode|Claud|Klod)\b/g, "Claude"], [/(^|[^\p{L}])Клоу?д(а|у|ом|е)?(?![\p{L}])/gu, "$1Claude"],
   [/\b(Herber|Herder|Herd-r|Hurdr)\b/g, "Herdr"], [/\bJiro\b/g, "Jira"]];
 const fix = (t) => FIXES.reduce((s, [re, to]) => s.replace(re, to), t);
 // Внутри текущей фразы слово закрепляется, когда два прохода подряд прочли его одинаково (LocalAgreement из
