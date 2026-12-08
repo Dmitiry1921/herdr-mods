@@ -1116,8 +1116,10 @@ export default class YggSidebar extends View {
       for (const x of list) if (x !== keep && quiet(x)) drop.add(x);
     }
     const busy = (x) => ["working", "blocked"].includes(x.info.status) || (x.tab.active && x.s.active);
-    // сессия неизвестна (у вкладки чата Claude нет даже записи о сессии) — в Claude её тоже нет
-    for (const x of items) if (!busy(x) && !x.s.machine && x.info.kind === "claude" && (!sid(x) || !this.inClaudeApp(sid(x)))) drop.add(x);
+    // сессия неизвестна (у вкладки чата Claude нет даже записи о сессии) — в Claude её тоже нет.
+    // Чат Herdr не фильтруем: он запускает claude CLI сам, в приложение Claude его сессия не попадает никогда, и фильтр
+    // прятал все чаты проекта, кроме открытого (пользователь, 08.12.2026: «сессии запущены, а в проекте их нет»).
+    for (const x of items) if (!busy(x) && !x.s.machine && !x.info.chatId && x.info.kind === "claude" && (!sid(x) || !this.inClaudeApp(sid(x)))) drop.add(x);
     for (let i = items.length - 1; i >= 0; i--) if (drop.has(items[i])) items.splice(i, 1);
     const ids = new Set([...all.map(sid), ...ext.map(sid)].filter(Boolean));
     const kidsOf = new Map();
