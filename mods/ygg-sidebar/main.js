@@ -73,6 +73,9 @@ const sshTarget = async (name) => {
   }
   return TARGETS[name] ?? name;
 };
+// Архив в самом приложении Claude (claude-archive.mjs): сессия или исходная её копии, которую знает Claude.
+const claudeArchiveRun = (op, id) => exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-sidebar/claude-archive.mjs`, op, id], { timeout: 20000 })
+  .then((r) => JSON.parse(r.stdout || "{}")).catch((e) => ({ ok: false, error: String(e) }));
 const ops = (...args) => exec("env", sessionOpsArgs(appHome(), ...args), { timeout: args[0] === "fork" && args[1] === "claude" ? SESSION_OP_TIMEOUT : 40000 }).then((r) => JSON.parse(r.stdout || "{}")).catch((e) => ({ ok: false, error: String(e) }));
 const shellQuote = (s) => "'" + s.replace(/'/g, "'\\''") + "'";
 const copy = (text) => exec("sh", ["-c", 'printf %s "$0" | pbcopy', text]);
@@ -345,6 +348,17 @@ export default class YggSidebar extends View {
     return false;
   }
 
+  // Архивировать/вернуть в Claude: id или путь сессии → та, что есть в приложении Claude (через копии); нет её там — ничего.
+  async claudeArchive(op, idOrFile) {
+    const id = String(idOrFile ?? "").split("/").pop().replace(/\.jsonl$/, "");
+    this.inClaudeApp(id); // заполняет origOf
+    for (let x = id, i = 0; x && i < 8; x = this.origOf?.get(x), i++) {
+      const r = await claudeArchiveRun(op, x); // нет её в приложении — {ok:false}, идём к исходной
+      if (r.ok) return r;
+    }
+    return { ok: false };
+  }
+
   chatSidOf(chat) {
     if (!chat) return null;
     return this.chatIds?.get(chat) ?? (this.ext?.mac?.known ?? []).find((k) => typeof k !== "string" && k.chat === chat)?.id ?? null;
@@ -572,6 +586,7 @@ export default class YggSidebar extends View {
           // с сервера: просто снова в списке проекта (открыть — кликом по ней), чатом отсюда её не поднять
           if (!a.machine) {
             if (a.kind === "codex") await ops("unarchive", "codex", a.session);
+            if (a.kind === "claude") await this.claudeArchive("unarchive", a.session);
             const [to] = await this.ensure(r.ss.filter((x) => x.name === a.space));
             if (to) await this.openChat(to, a.name, a.kind, a.cwd, a.session);
           }
@@ -696,6 +711,8 @@ export default class YggSidebar extends View {
         // На сервере — только из панели: Codex там архивирует свой демон, отсюда его не достать (пользователь,
         // 08.12.2026: «с хуя ли я не могу архивировать сессию на сервере»).
         if (e.kind === "codex" && !remote) await ops("archive", "codex", session);
+        // Claude — в самом Claude, как его кнопка: иначе список, построенный по приложению Claude, вернёт строку (08.12.2026)
+        if (e.kind === "claude" && !remote) await this.claudeArchive("archive", e.id);
       })));
   }
 
@@ -805,6 +822,7 @@ export default class YggSidebar extends View {
         : item("archive", "archive", "Архивировать", "Сессия уходит из панели, вернуть её можно из меню проекта (правый клик). Клик — архивировать", done(async () => {
         const id = await this.sessionOf(info);
         if (info.kind === "codex" && local && id) await ops("archive", "codex", id);
+        if (info.kind === "claude" && local && id) await this.claudeArchive("archive", id);
         await this.toArchive({ name: tab.name ?? null, kind: info.kind, session: id, cwd, space: s.name, machine: s.machine ?? null });
         run("tab.close", { id: tab.id, confirmed: true });
       })));
