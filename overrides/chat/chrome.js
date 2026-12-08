@@ -228,6 +228,12 @@ export function queueLabels(s) {
 // (yellow, after this run). A row the host can take back (queue.*Removable)
 // opens for editing on a click, and has ⇄ (to the other lane) and ×.
 // A report's row says who sent it.
+// ygg: строка очереди — одной строкой: метки цитат «<!-- reply N -->» (composer.js) не показываем, цитата «> …» — в «…»,
+// переносы — пробелы. Иначе строка вырастала в несколько, с сырой разметкой (пользователь, 09.12.2026).
+export const oneLine = (x) => String(x ?? "").replace(/<!--[\s\S]*?-->/g, "")
+  .replace(/(?:^>[^\n]*(?:\n|$))+/gm, (q) => `«${q.replace(/^>\s?/gm, "").replace(/\s+/g, " ").trim()}» `)
+  .replace(/\s+/g, " ").trim();
+
 export function queueChips(v, s, t) {
   const q = s.queue ?? {};
   const lane = (kind, texts, ids, removable, from, color, iconName, title) => {
@@ -237,7 +243,7 @@ export function queueChips(v, s, t) {
       const can = Boolean(id && removable?.[i]);
       const env = unwrapHc(x);
       const who = from?.[i] ?? env.from;
-      const text = (env.from ? env.text : x).trim();
+      const text = oneLine(env.from ? env.text : x);
       const btn = (name, tip, what) => div().id(`queued-${name}-${kind}-${i}`).flex_none().p(3).rounded(5).cursor_pointer().text_color(t.dim)
         .hover((st) => st.text_color(t.foreground).bg(t.hover)).tooltip(tip)
         .on_click((_e, cx) => { cx.stop_propagation(); v.control(`queue:${what}:${id}`, cx); })
