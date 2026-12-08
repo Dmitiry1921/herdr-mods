@@ -84,7 +84,7 @@ function claude() {
         if (s.isArchived && s.cliSessionId) gone.push(s.cliSessionId);
         // Прогоны рутин («Work log», scheduledTaskId) приложение Claude в списке проекта не показывает — они в рутинах.
         if (s.isArchived || s.scheduledTaskId || at < since || !s.cliSessionId || !s.cwd) continue;
-        out.push({ kind: "claude", id: s.cliSessionId, title: s.title || "Без названия", cwd: s.cwd, at, born: s.createdAt ?? at, busy: running.has(s.cliSessionId), from: s.spawnedFrom?.sessionId ?? null });
+        out.push({ kind: "claude", id: s.cliSessionId, title: s.title || "Без названия", cwd: s.cwd, at, born: s.createdAt ?? at, busy: running.has(s.cliSessionId), from: s.spawnedFrom?.sessionId ?? null, ...(s.isStarred ? { starred: true } : {}) });
       } catch {}
     }
   }

@@ -226,14 +226,15 @@ export default class YggSidebar extends View {
   }
 
   // Сессии проекта, начатые вне Herdr и ещё не открытые здесь. Чьи они — решил корень репозитория (sessionProjects).
-  external(ss, taken) {
+  // starred: избранные в приложении Claude — у него они не в списке проекта, а отдельным блоком сверху; здесь — в «Закреплённом».
+  external(ss, taken, starred = false) {
     const d = this.ext;
     if (!d) return [];
     // Чат Herdr прячет свою сессию, только пока его вкладка открыта; старый формат (строки) — как раньше.
     const known = new Set([...(d.mac?.known ?? []).flatMap((k) => (typeof k === "string" ? [k] : this.openChats?.has(k.chat) ? [k.id] : [])), ...taken, ...[...(this.chatIds ?? [])].filter(([c]) => this.openChats?.has(c)).map(([, id]) => id)]);
     const out = [], seen = new Set();
     for (const sp of ss) for (const e of sp.ext ?? []) {
-      if (this.retired.has(e.file) || known.has(e.id) || seen.has(e.id) || this.hiddenIds?.has(e.id) || this.archive.some((a) => String(a.session ?? "").includes(e.id))) continue;
+      if (Boolean(e.starred) !== starred || this.retired.has(e.file) || known.has(e.id) || seen.has(e.id) || this.hiddenIds?.has(e.id) || this.archive.some((a) => String(a.session ?? "").includes(e.id))) continue;
       seen.add(e.id);
       out.push({ s: sp, ext: e });
     }
@@ -1376,13 +1377,15 @@ export default class YggSidebar extends View {
         .child(this.slot(lit.length ? this.mark({ status: top(lit) }, false, t) : null))
         .when(add, (el) => el.child(addProject));
     };
+    const starredExt = this.popup ? [] : this.external(sp, [], true);
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       // Ни одного заголовка (проектов ещё нет) — кнопке негде встать, она отдельной строкой.
-      .when(!pinnedSorted.length && !sections.length, (el) => el.child(h_flex().px(8).pt(6).justify_end().flex_none().child(addProject)))
+      .when(!pinnedSorted.length && !starredExt.length && !sections.length, (el) => el.child(h_flex().px(8).pt(6).justify_end().flex_none().child(addProject)))
       .child(thin("ygg-list", v_flex().id("ygg-list").w_full().px(8).pb(14)
         .on_mouse_up("left", (_e, cx) => { if (this.drag) { this.drag = null; this.over = null; cx.notify(); } })
-        .when(pinnedSorted.length > 0, (el) => el.child(header("Закреплённое"))
-          .children(pinnedSorted.map(({ s, tab, info }) => this.sessionNode(s, tab, info, false, t, true))))
+        .when(pinnedSorted.length + starredExt.length > 0, (el) => el.child(header("Закреплённое"))
+          .children(pinnedSorted.map(({ s, tab, info }) => this.sessionNode(s, tab, info, false, t, true)))
+          .children(starredExt.map(({ s, ext }) => this.extNode(s, ext, true, t))))
         .children(sections.flatMap(({ g, list }) => [
           header(g, list),
           ...(this.groupsFolded().has(g) ? [] : list).map(({ s, ss, title, conf, group }) => this.project(s.name, title, ss, conf, group, tabTerms, ps, kids, t)),
