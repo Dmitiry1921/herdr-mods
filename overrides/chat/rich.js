@@ -5,10 +5,11 @@
 // without blocks a message is one markdown block, as in v1.
 
 import { div, image } from "gpui-kit";
-import { appHome, exec, home, notify } from "herdr";
+import { appHome, exec, home, notify, openOverlay } from "herdr";
 import { openUrl } from "./links.js";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { alpha, codeLine, homeRel, icon, plural, spinner } from "./util.js";
+import { MOD, alpha, codeLine, homeRel, icon, plural, spinner } from "./util.js";
+import { LINK_MENU } from "./quotebar.js";
 import { SPACE } from "./space.js";
 
 export const CODE_CAP = 30; // lines shown before "Show all N lines"
@@ -17,29 +18,50 @@ export const LINE_H = 19;
 
 // Resolve relative targets when clicked. A restored chat may get its folder
 // from the session after its message has already been rendered.
-async function openLink(url, base) {
-  if (/^https?:\/\//i.test(url)) return openUrl(url);
-
-  try {
-    let target = url;
-    const local = /^(?:file|sandbox):/i.test(url);
-    if (local || !/^[a-z][\w+.-]*:/i.test(url)) {
-      const path = url.replace(/^(?:file:\/\/(?:localhost(?=\/))?|sandbox:)/i, "").replace(/#.*$/, "");
-      if (!path) return;
-      try { target = decodeURIComponent(path); } catch { target = path; }
-      if (target.startsWith("~/")) target = `${home()}/${target.slice(2)}`;
-      if (!target.startsWith("/")) {
-        const folder = typeof base === "function" ? await base() : base;
-        if (!folder?.startsWith("/")) throw new Error("Не удалось определить папку сессии");
-        target = `${folder.replace(/\/$/, "")}/${target}`;
-      }
+// ygg: http(s) как есть, иначе абсолютный путь (меню правого клика копирует его же).
+async function resolveLink(url, base) {
+  if (/^https?:\/\//i.test(url)) return url;
+  let target = url;
+  const local = /^(?:file|sandbox):/i.test(url);
+  if (local || !/^[a-z][\w+.-]*:/i.test(url)) {
+    const path = url.replace(/^(?:file:\/\/(?:localhost(?=\/))?|sandbox:)/i, "").replace(/#.*$/, "");
+    if (!path) return null;
+    try { target = decodeURIComponent(path); } catch { target = path; }
+    if (target.startsWith("~/")) target = `${home()}/${target.slice(2)}`;
+    if (!target.startsWith("/")) {
+      const folder = typeof base === "function" ? await base() : base;
+      if (!folder?.startsWith("/")) throw new Error("Не удалось определить папку сессии");
+      target = `${folder.replace(/\/$/, "")}/${target}`;
     }
+  }
+  return target;
+}
+
+export async function openTarget(target) {
+  if (!target) return;
+  if (/^https?:\/\//i.test(target)) return openUrl(target);
+  try {
     const result = await exec("open", ["--", target]);
     if (result.code !== 0) throw new Error(result.stderr.trim() || target);
   } catch (error) {
     notify({ title: "Не удалось открыть ссылку", body: error.message, level: "error" });
   }
 }
+
+async function openLink(url, base) {
+  try { await openTarget(await resolveLink(url, base)); }
+  catch (error) { notify({ title: "Не удалось открыть ссылку", body: error.message, level: "error" }); }
+}
+
+// ygg: правый клик по ссылке — меню «Открыть / Скопировать» (quotebar.js, режим link). Herdr отдаёт моду в
+// on_link_click только адрес, без кнопки: правый клик тоже открывал ссылку, а меню не было (пользователь, 09.12.2026).
+// Кнопку запоминаем по нажатию. ponytail: одна запись на все чаты — указатель один.
+let lastDown = null;
+const linkMenu = async (url, base, at) => {
+  let target = url;
+  try { target = (await resolveLink(url, base)) ?? url; } catch { /* копируем как есть */ }
+  openOverlay({ mod: MOD, kind: "popup", width: LINK_MENU.w, height: LINK_MENU.h, at, props: { quoteBar: { link: { url: target } } } });
+};
 
 // ygg: выделение в тексте — всплывашка «Цитировать» у его конца (main.js onSelect). Обработчик ставит чат на время
 // своей отрисовки; элемент запоминает его при создании, поэтому чужой чат его не перехватит.
@@ -48,7 +70,14 @@ export const setOnSelect = (f) => { onSelect = f; };
 export const prose = (id, text, base = null) => {
   const h = onSelect;
   return TextView.markdown(id, text).selectable(true)
-    .on_link_click((url) => { void openLink(url, base); })
+    .on_mouse_down("right", (e) => { lastDown = { at: Date.now(), pos: e.position }; })
+    .on_mouse_down("left", () => { lastDown = null; })
+    .on_link_click((url) => {
+      const d = lastDown;
+      lastDown = null;
+      if (d && Date.now() - d.at < 2000) return void linkMenu(url, base, d.pos ? { x: d.pos.x, y: d.pos.y + 4 } : "pointer");
+      void openLink(url, base);
+    })
     .on_selection_change((sel, cx) => h?.(sel, cx));
 };
 

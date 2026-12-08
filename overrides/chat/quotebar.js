@@ -8,9 +8,12 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { appHome, closeOverlay, exec, openOverlay, props, setShared, shared, theme } from "herdr";
 import * as fs from "fs/promises";
 import { alpha, icon, spinner, MOD } from "./util.js";
+import { openUrl } from "./links.js";
 
 const RUN = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); exec "${n:-node}" "$0" "$@"';
 export const BAR = { w: 296, h: 40 }, BOX = { w: 440, h: 156 };
+// Меню правого клика по ссылке в тексте чата (rich.js linkMenu): та же копия мода, режим link.
+export const LINK_MENU = { w: 230, h: 76 };
 export const quoteCmdFile = (chat) => `${appHome()}/data/herdr-chat/quote-cmd/${chat}.json`;
 
 // Черновик ответа на кусок: окошко — всплывающее, клик мимо его закрывает, и набранное (три абзаца) пропадало
@@ -30,6 +33,7 @@ export class QuoteBar {
   constructor(p, cx) {
     this.p = p;
     cx.spawn(async (cx) => { await cx.sleep(16); cx.notify(); }); // первый кадр сразу, а не на следующем событии ввода
+    if (p.link) return;
     if (!p.box) {
       // Полоска забирает фокус у текста, и ⌘C выделенного уходил в никуда (пользователь, 08.12.2026): ловим его здесь.
       this.focus = cx.focus_handle();
@@ -103,6 +107,15 @@ export class QuoteBar {
     const btn = (id, tip, act) => h_flex().id(id).h(28).px(9).gap(6).items_center().rounded(6).cursor_pointer().flex_none()
       .hover((st) => st.bg(t.hover ?? alpha(t.foreground, 0.08))).tooltip(tip).on_click((_e, cx) => act(cx));
     const bg = t.popover ?? t.background;
+    if (p.link) {
+      const url = p.link.url, close = () => closeOverlay(props()?.overlay);
+      const row = (id, ic, text, tip, act) => btn(id, tip, (cx) => { act(cx); close(); }).w_full().child(icon(ic, 14)).child(text);
+      return v_flex().size_full().p(4).gap(2).bg(bg).text_size(13).text_color(t.foreground)
+        .child(row("l-open", "globe", "Открыть в браузере", url, () => {
+          if (/^https?:\/\//i.test(url)) openUrl(url); else exec("open", ["--", url]).catch(() => {});
+        }))
+        .child(row("l-copy", "copy", "Скопировать ссылку", url, (cx) => cx.write_to_clipboard(url)));
+    }
     if (!p.box) {
       return h_flex().size_full().px(4).gap(2).items_center().justify_center().bg(bg).text_size(13).text_color(t.foreground)
         .track_focus(this.focus)
