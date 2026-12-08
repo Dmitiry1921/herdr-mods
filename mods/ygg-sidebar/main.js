@@ -734,7 +734,9 @@ export default class YggSidebar extends View {
     }
     if (!kind && chatPane) kind = chatPane.props?.provider ?? AGENT[tab.name?.toLowerCase()] ?? "claude";
     const st = tab.status ?? top(ts.map((t) => t.status).filter(Boolean));
-    const status = st === "error" ? "blocked" : st;
+    // Упал с ошибкой (кончился лимит) — жёлтая точка, как «ждёт тебя»; открыл сессию — увидел, точка гаснет до следующей
+    // ошибки (пользователь, 08.12.2026: «открыл 100500 раз, а жёлтый значок не уходит»). Отметку ставит render (errAck).
+    const status = st === "error" ? (this.errAck?.has(tab.id) ? null : "blocked") : st;
     const subs = ts.flatMap((t) => kids.get(t.address) ?? []);
     chatId ??= chatPane?.props?.chat ?? null;
     // Что говорит сам чат — первым: он знает, под каким аккаунтом работает сейчас.
@@ -1128,6 +1130,16 @@ export default class YggSidebar extends View {
         return info.cwd;
       } });
       for (const u of sp) for (const i of u.items) i.info = infoOf.get(i.tab.id);
+      // ошибка увидена: вкладка открыта сейчас; ошибка прошла — отметку снять, следующая снова загорится
+      if (!this.menu && !this.smenu && !this.popup) {
+        this.errAck ??= new Set();
+        for (const u of sp) for (const { s: sp1, tab } of u.items) {
+          const term = (tabTerms.get(tab.id) ?? []).map((x) => x.status).find(Boolean);
+          const err = (tab.status ?? term) === "error";
+          if (!err) this.errAck.delete(tab.id);
+          else if (tab.active && sp1.active && !this.errAck.has(tab.id)) { this.errAck.add(tab.id); this.memoDirty = true; }
+        }
+      }
       if (!this.menu && !this.smenu && !this.popup) this.sweep(sp);
       // Проекты без открытых пространств — для окна новой сессии (ygg-new), только когда их состав поменялся.
       if (!this.menu && !this.smenu && !this.popup) {
