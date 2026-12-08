@@ -336,6 +336,9 @@ const here = (desktop = desktopState(), extra = []) => {
       copies.set(orig, [...(copies.get(orig) ?? []), copy]);
     }
   }
+  // Исходная заархивирована в приложении Claude — её копии на других аккаунтах тоже архивные: архив один, как в Claude
+  // (пользователь, 08.12.2026: «архивными в Herdr должны считаться те, что архивные в Claude»).
+  for (const orig of [...gone]) for (const copy of copies.get(orig) ?? []) if (!gone.includes(copy)) gone.push(copy);
   const parentOf = new Map(items.filter((e) => e.parent).map((e) => [e.id, e.parent]));
   for (const [orig, list] of copies) for (const copy of list) if (parentOf.has(orig) && !parentOf.has(copy)) parentOf.set(copy, parentOf.get(orig));
   for (const e of items) {
@@ -369,7 +372,8 @@ const here = (desktop = desktopState(), extra = []) => {
     const cache = prStates(allPrs);
     for (const e of items) if (e.prs) e.prs = e.prs.map((x) => ({ n: x.n, url: x.url, state: cache[`${x.repo}#${x.n}`]?.state ?? x.state ?? null }));
   }
-  return { items: items.filter((e) => !retired.has(e.file ? path.basename(e.file, ".jsonl") : e.id) && !stale.has(e.id)), projects, gone, known: chats, routes, home: H,
+  const archived = new Set(gone);
+  return { items: items.filter((e) => !retired.has(e.file ? path.basename(e.file, ".jsonl") : e.id) && !stale.has(e.id) && !archived.has(e.id)), projects, gone, known: chats, routes, home: H,
     roots: roots([...items.map((e) => e.cwd), ...projects.map((p) => p.folder), ...extra]) };
 };
 
@@ -407,4 +411,12 @@ for (const [machine, data] of Object.entries(machines)) {
     if (remoteProjects.some((p) => p.machine === machine && p.id === assignment?.projectId)) thread.projectId = assignment.projectId;
   }
 }
-process.stdout.write(JSON.stringify({ mac: here(desktop, cwdsArg[""] ?? []), machines, remoteProjects }));
+// Чат каждой вкладки — из документа раскладки ядра: у спящей вкладки (не открывалась с запуска) панелей в panes() нет,
+// а терминалы её чата давно ушли — панель не знала, чья это сессия, и одна сессия висела четырьмя строками (08.12.2026).
+const tabChats = {};
+try {
+  const doc = JSON.parse(fs.readFileSync(path.join(H, ".local/state/herdr-core/default/docs.json"), "utf8"))?.["herdr-app"]?.value;
+  const walk = (n, tab) => { if (!n) return; const c = n.content?.props?.chat; if (c && n.content?.mod === "chat") tabChats[tab] ??= c; for (const k of n.children ?? []) walk(k, tab); };
+  for (const sp of doc?.spaces ?? []) for (const tb of sp.tabs ?? []) walk(tb.root, tb.id);
+} catch {}
+process.stdout.write(JSON.stringify({ mac: here(desktop, cwdsArg[""] ?? []), machines, remoteProjects, tabChats }));

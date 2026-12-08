@@ -864,7 +864,7 @@ export default class YggSidebar extends View {
     // красная точка — не «ждёт тебя» (пользователь, 08.12.2026: «пускай показывает такие ошибки красной точкой»)
     const status = st === "error" ? (this.errAck?.has(tab.id) ? null : "error") : st;
     const subs = ts.flatMap((t) => kids.get(t.address) ?? []);
-    chatId ??= chatPane?.props?.chat ?? null;
+    chatId ??= chatPane?.props?.chat ?? this.ext?.tabChats?.[tab.id] ?? null;
     // Что говорит сам чат — первым: он знает, под каким аккаунтом работает сейчас.
     const claudeProfile = this.chatAccounts?.[chatId] ?? this.claudeRoutes[chatId]?.profile ?? (chatPane?.props?.claudeProfile || profileForSession(appHome(), chatPane?.props?.session));
     return { kind, status, parked: !status && parked ? parked : null, sleepId: parked ?? claudeId, chatId,
