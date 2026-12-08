@@ -234,13 +234,19 @@ const here = (desktop = desktopState(), extra = []) => {
   // Копия наследует место исходной: родителя знает только приложение Claude и только про исходную, копия выпадала из
   // вложения («Избранные блюда» под «Vita pull-requests review», пользователь, 08.12.2026). Родитель, сам уведённый на
   // другой аккаунт, — это его копия.
-  const copyOf = new Map();
+  // Копий у одной исходной бывает несколько (её уводили на аккаунт из двух чатов) — родитель у каждой.
+  const copyOf = new Map(), copies = new Map();
   for (const r of Object.values(routes)) {
     const copy = r?.session && path.basename(String(r.session), ".jsonl");
-    if (copy) for (const f of r.retired ?? []) copyOf.set(path.basename(String(f), ".jsonl"), copy);
+    if (!copy) continue;
+    for (const f of r.retired ?? []) {
+      const orig = path.basename(String(f), ".jsonl");
+      copyOf.set(orig, copy);
+      copies.set(orig, [...(copies.get(orig) ?? []), copy]);
+    }
   }
   const parentOf = new Map(items.filter((e) => e.parent).map((e) => [e.id, e.parent]));
-  for (const [orig, copy] of copyOf) if (parentOf.has(orig) && !parentOf.has(copy)) parentOf.set(copy, parentOf.get(orig));
+  for (const [orig, list] of copies) for (const copy of list) if (parentOf.has(orig) && !parentOf.has(copy)) parentOf.set(copy, parentOf.get(orig));
   for (const e of items) {
     const p = e.parent ?? parentOf.get(e.id) ?? null;
     e.parent = p && copyOf.has(p) ? copyOf.get(p) : p;
