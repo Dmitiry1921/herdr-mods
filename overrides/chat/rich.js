@@ -69,9 +69,8 @@ let onSelect = null;
 export const setOnSelect = (f) => { onSelect = f; };
 export const prose = (id, text, base = null) => {
   const h = onSelect;
-  return TextView.markdown(id, text).selectable(true)
-    .on_mouse_down("right", (e) => { lastDown = { at: Date.now(), pos: e.position }; })
-    .on_mouse_down("left", () => { lastDown = null; })
+  // TextView нажатия мыши не отдаёт (Herdr применяет к нему только selectable, выделение и ссылки): ловит обёртка.
+  const view = TextView.markdown(id, text).selectable(true)
     .on_link_click((url) => {
       const d = lastDown;
       lastDown = null;
@@ -79,6 +78,10 @@ export const prose = (id, text, base = null) => {
       void openLink(url, base);
     })
     .on_selection_change((sel, cx) => h?.(sel, cx));
+  return div().w_full().min_w(0)
+    .on_mouse_down("right", (e) => { lastDown = { at: Date.now(), pos: e.position }; })
+    .on_mouse_down("left", () => { lastDown = null; })
+    .child(view);
 };
 
 // Markdown → the chunks drawn one TextView each, so the space between
