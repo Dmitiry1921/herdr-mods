@@ -959,6 +959,10 @@ export default class YggSidebar extends View {
   }
 
   tabName(tab, info) {
+    // Ключ задачи, которым вкладку назвал открывший (Yggdrasil: «RR-9571»), — не название, если название сессии с него
+    // начинается («RR-9571: синхронизация справочника станций ИМ»): показываем полное, как в шапке чата.
+    const key = /^[A-Z][A-Z0-9]*-\d+$/.test(tab.name ?? "") ? this.liveTitle(tab) : null;
+    if (key?.startsWith(tab.name) && key !== tab.name) return key;
     if (tab.name && !/^\d+$/.test(tab.name) && !UUID.test(tab.name)) return tab.name;
     this.born({ ext: {} }, null); // сводка id → сессия на эту отрисовку
     const id = info.sleepId;
