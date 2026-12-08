@@ -1077,6 +1077,23 @@ export default class YggSidebar extends View {
     // Боковые сессии Claude — под родителем, как в Claude. Родитель — сессия списка или вкладка (спящая или чат).
     const chatSid = new Map([...(this.chatIds ?? []), ...(this.ext?.mac?.known ?? []).filter((k) => typeof k !== "string").map((k) => [k.chat, k.id])]);
     const sid = (x) => (x.ext ? x.ext.id : x.info.sleepId ?? chatSid.get(x.info.chatId) ?? null);
+    // Одна сессия — одна строка. Спящие вкладки той же сессии (её открывали чатом снова — новой вкладкой) и вкладки
+    // исходной, уведённой на другой аккаунт, когда у копии своя строка, — лишние (пользователь, 08.12.2026: в avia
+    // четыре вкладки «AVIA-14299» одной d5f4f5c9 и её копия 9a2d3efe). Работающую и открытую сейчас не прячем.
+    const base = (f) => String(f ?? "").split("/").pop().replace(/\.jsonl$/, "");
+    const movedTo = new Map(Object.values(this.claudeRoutes ?? {}).flatMap((r) => (r?.session ? (r.retired ?? []).map((f) => [base(f), base(r.session)]) : [])));
+    const quiet = (x) => !x.ext && !x.info.status && !(x.tab.active && x.s.active);
+    const present = new Set([...items, ...ext].map(sid).filter(Boolean));
+    const drop = new Set();
+    for (const x of items) if (quiet(x) && movedTo.has(sid(x)) && present.has(movedTo.get(sid(x)))) drop.add(x);
+    const bySid = new Map();
+    for (const x of items) { const id = sid(x); if (id && !drop.has(x)) bySid.set(id, [...(bySid.get(id) ?? []), x]); }
+    for (const list of bySid.values()) {
+      if (list.length < 2) continue;
+      const keep = list.find((x) => !quiet(x)) ?? list.at(-1);
+      for (const x of list) if (x !== keep && quiet(x)) drop.add(x);
+    }
+    for (let i = items.length - 1; i >= 0; i--) if (drop.has(items[i])) items.splice(i, 1);
     const ids = new Set([...all.map(sid), ...ext.map(sid)].filter(Boolean));
     const kidsOf = new Map();
     // Родитель есть и у открытых чатов: список внешних сессий знает всех, а не только тех, что показывает.
