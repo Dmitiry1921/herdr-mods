@@ -277,12 +277,13 @@ export default class YggSidebar extends View {
   // пишут в один файл сессии. Codex сервера — чатом во вкладке этого Mac, как и свои спящие.
   async openExternal(sp, e) {
     if (this.popup) { setShared("ygg.popHover", false); setShared("ygg.popKey", null); closeOverlay(props().overlay); }
+    // Уже открыта чатом здесь (список ещё не обновился) — перейти в ту вкладку, а не заводить второй чат на ту же сессию.
+    // До заведения пространства: иначе оно оставалось с одной пустой вкладкой «1».
+    if (!sp.machine && this.goToChat(e.id)) return;
     let to = sp.id;
     if (sp.machine) to = await this.hostSpace(sp);
     else if (!to) [to] = await this.ensure([sp]);
     if (!to) return;
-    // Уже открыта чатом здесь (список ещё не обновился) — перейти в ту вкладку, а не заводить второй чат на ту же сессию.
-    if (!sp.machine && this.goToChat(e.id)) return;
     (this.opening ??= new Set()).add(e.id);
     run("space.select", { id: to });
     let session = e.file ?? e.id, name = e.title;
@@ -694,7 +695,8 @@ export default class YggSidebar extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_up("left", (_e, cx) => {
         cx.stop_propagation(); this.drag = null;
-        this.ensure(ss).then((ids) => openOverlay({ mod: "ygg-new", kind: "dialog", width: 720, height: 210, props: { spaces: ids, title, icon: conf.icon, color: conf.color } }));
+        openOverlay({ mod: "ygg-new", kind: "dialog", width: 720, height: 210, props: { spaces: ss.filter((x) => !x.absent).map((x) => x.id),
+          projects: ss.map((x) => ({ id: x.id ?? null, name: x.name, folder: x.folder, machine: x.machine ?? null, absent: Boolean(x.absent) })), title, icon: conf.icon, color: conf.color } });
       })
       .child(svg(`${ICONS}/plus.svg`).size(13).text_color(t.muted));
   }

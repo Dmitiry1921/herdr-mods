@@ -92,6 +92,10 @@ export default class YggNew extends View {
   init(_p, cx) {
     const p = props() ?? {};
     this.ids = p.spaces ?? [spaces().find((s) => s.active)?.id].filter(Boolean);
+    // Проект без открытого пространства приходит описанием ({name, folder, machine}), пространство заводится только при
+    // запуске: раньше панель заводила его до окна, и закрытое окно оставляло пустую вкладку «1» (пользователь, 08.12.2026).
+    if (p.projects?.length) this.sel = p.projects.map((x) => (x.absent ? { id: null, name: x.name, folder: x.folder, machine: x.machine ?? null, absent: true }
+      : spaces().find((s) => s.id === x.id))).filter(Boolean);
     this.agent = "claude";
     this.claudeProfile = "";
     this.claudeProfiles = [PRIMARY];
