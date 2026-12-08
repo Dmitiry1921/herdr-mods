@@ -74,14 +74,15 @@ const LINE = "#3d3d40";
 const ROW = 28;
 const STUB = 14; // середина строки: туда приходит ветка
 // Семантика Yggdrasil: работает синий, ждёт тебя жёлтый, готово зелёный, простой серый.
-const C = { working: "#579dff", blocked: "#e5b45b", done: "#2abb7f", idle: "#9fadbc" };
+const C = { working: "#579dff", blocked: "#e5b45b", done: "#2abb7f", idle: "#9fadbc", error: "#dc4136" }; // error — тон bad Yggdrasil
 // Машина: доступна зелёный, отвалилась красный, подключается серый.
 const M = { ready: ["#2abb7f", "доступен"], unavailable: ["#f87168", "недоступен"], loading: ["#9fadbc", "подключается"] };
-const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
+const RANK = { blocked: 5, error: 4, done: 3, working: 2, idle: 1 }; // ошибка — после «ждёт тебя», выше остального
 const AGENT = { claude: "claude", "claude-code": "claude", codex: "codex", deepseek: "deepseek", dsh: "deepseek", "dsh-tui": "deepseek" };
 const TIP = {
   working: "Агент работает. Клик — открыть сессию",
   blocked: "Агент ждёт тебя. Клик — открыть сессию",
+  error: "Агент упал с ошибкой (например, кончился лимит). Клик — открыть сессию",
   done: "Агент закончил, ты ещё не смотрел. Клик — открыть сессию",
   idle: "Сессия открыта, агент простаивает. Клик — открыть сессию",
   parked: "Сессия спит. Клик — продолжить её чатом",
@@ -736,7 +737,8 @@ export default class YggSidebar extends View {
     const st = tab.status ?? top(ts.map((t) => t.status).filter(Boolean));
     // Упал с ошибкой (кончился лимит) — жёлтая точка, как «ждёт тебя»; открыл сессию — увидел, точка гаснет до следующей
     // ошибки (пользователь, 08.12.2026: «открыл 100500 раз, а жёлтый значок не уходит»). Отметку ставит render (errAck).
-    const status = st === "error" ? (this.errAck?.has(tab.id) ? null : "blocked") : st;
+    // красная точка — не «ждёт тебя» (пользователь, 08.12.2026: «пускай показывает такие ошибки красной точкой»)
+    const status = st === "error" ? (this.errAck?.has(tab.id) ? null : "error") : st;
     const subs = ts.flatMap((t) => kids.get(t.address) ?? []);
     chatId ??= chatPane?.props?.chat ?? null;
     // Что говорит сам чат — первым: он знает, под каким аккаунтом работает сейчас.
@@ -833,6 +835,7 @@ export default class YggSidebar extends View {
     if (info.status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(C.working).spin(900);
     // Ждёт тебя — жёлтая точка, как в Yggdrasil и Claude (не плашка с «!»).
     if (info.status === "blocked") return div().size(8).mx(3).flex_none().rounded(4).bg(C.blocked);
+    if (info.status === "error") return div().size(8).mx(3).flex_none().rounded(4).bg(C.error);
     if (info.status === "done") return div().size(7).mx(3).flex_none().rounded(4).bg(C.done);
     if (info.status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(C.idle);
     if (info.parked || remote) return svg(`${ICONS}/moon.svg`).size(11).flex_none().text_color(t.dim);
@@ -1047,7 +1050,7 @@ export default class YggSidebar extends View {
           .on_hover((h, cx) => (h ? this.pop(s.name, items.length) : this.unpop(cx)))
           .on_click(() => this.pop(s.name, items.length, true))
           .child(svg(`${ICONS}/${conf.icon ?? "folder"}.svg`).size(17).text_color(active ? conf.color ?? t.foreground : t.muted))
-          .when(st === "working" || st === "blocked" || st === "done", (el) => el.child(div().absolute().top(5).right(5).size(7).rounded(4).bg(C[st])));
+          .when(st === "working" || st === "blocked" || st === "done" || st === "error", (el) => el.child(div().absolute().top(5).right(5).size(7).rounded(4).bg(C[st])));
       }),
     ]);
     return v_flex().size_full().min_h(0).bg(t.chrome).items_center()
