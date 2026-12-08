@@ -14,7 +14,10 @@ import * as fs from "fs/promises";
 // Пустая вкладка новорождённого пространства. space.new всегда кладёт в него вкладку с оболочкой; сессия открывается
 // второй вкладкой, а первая висела «⌘ 1» (пользователь, 08.12.2026: «убери эти вкладки лишние, а лучше не создавать»).
 // Закрывается только безымянная вкладка с одним терминалом-оболочкой без программы, созданным меньше минуты назад.
-function dropBlankTabs(spaceId) {
+// tab.new доходит до spaces() не сразу: без ожидания вкладка в пространстве ещё одна, и «1» висела, пока её не убирала
+// панель (sweepBlank), ~5 с (22:35, 08.12.2026). Ждём новую вкладку до 3 с.
+async function dropBlankTabs(spaceId) {
+  for (let i = 0; i < 20 && (spaces().find((s) => s.id === spaceId)?.tabs.length ?? 0) < 2; i++) await exec("sleep", ["0.15"]).catch(() => {});
   const sp = spaces().find((s) => s.id === spaceId);
   if (!sp || sp.tabs.length < 2) return;
   const terms = terminals();
@@ -357,6 +360,15 @@ export default class YggNew extends View {
     try {
       if (on && this.agent === "deepseek") throw new Error("DeepSeek запускается только на этом Mac");
       if (on && this.agent === "claude" && images.length) throw new Error("Claude на сервере идёт терминалом: картинки туда не передать");
+      // Worktree до пространства: новое пространство приходит с пустой вкладкой «1», и она стояла, пока шёл git worktree add.
+      let cwd = sp.folder;
+      if (this.worktree && this.isGit(sp)) {
+        const slug = `session-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}-${randomBytes(2).toString("hex")}`;
+        const dir = `${cwd.replace(/\/$/, "")}-worktrees/${slug}`;
+        const r = await exec("git", ["-C", cwd, "worktree", "add", "-b", slug, dir], { on, timeout: 30000 });
+        if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop());
+        cwd = dir;
+      }
       // Проект без открытого пространства: заводим его в той же папке и на той же машине, как боковая панель.
       if (sp.absent) {
         run("space.new", { name: sp.name, folder: sp.folder, machine: sp.machine ?? "", focus: false });
@@ -369,14 +381,6 @@ export default class YggNew extends View {
       }
       await fs.mkdir(`${appHome()}/data/ygg-new`, { recursive: true });
       await fs.writeFile(PREF(), JSON.stringify({ agent: this.agent, mode: this.mode, worktree: this.worktree, models: { ...this.lastModels, [this.agent]: model } }));
-      let cwd = sp.folder;
-      if (this.worktree && this.isGit(sp)) {
-        const slug = `session-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}-${randomBytes(2).toString("hex")}`;
-        const dir = `${cwd.replace(/\/$/, "")}-worktrees/${slug}`;
-        const r = await exec("git", ["-C", cwd, "worktree", "add", "-b", slug, dir], { on, timeout: 30000 });
-        if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop());
-        cwd = dir;
-      }
       // Codex на сервере тоже чатом: хост чата здесь, ход идёт в демоне Codex на сервере и доживает, пока Mac спит.
       if (!on || this.agent === "codex") {
         const chat = `c-${randomBytes(4).toString("hex")}`;
@@ -388,7 +392,7 @@ export default class YggNew extends View {
         // Из кнопки разделения в заголовке панели: чат рядом, в той же вкладке.
         if (props()?.split) run("pane.split", { ...props().split, mod: "chat", props: cp });
         else run("tab.new", { space: here, name, mod: "chat", props: cp });
-        dropBlankTabs(here);
+        await dropBlankTabs(here);
         exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/start.mjs`, chat, model, mode[this.agent] ?? "", text, JSON.stringify(images)], { timeout: 90000 }).catch(() => {});
       } else {
         // Сюда доходит только Claude: Codex и на сервере открывается чатом.
@@ -396,7 +400,7 @@ export default class YggNew extends View {
         const av = ["sh", "-c", 'cd "$0" && exec "$@"', cwd, ...argv];
         if (props()?.split) run("pane.split", { ...props().split, argv: av });
         else run("tab.new", { space: sp.id, name, argv: av });
-        dropBlankTabs(sp.id);
+        await dropBlankTabs(sp.id);
       }
       closeOverlay(props().overlay);
     } catch (e) {

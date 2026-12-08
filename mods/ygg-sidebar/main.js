@@ -15,7 +15,10 @@ import { ACCOUNT_PICKER_KEY, ACCOUNT_ROUTES_KEY, PRIMARY, PROFILES_KEY, SESSION_
 // Пустая вкладка новорождённого пространства. space.new всегда кладёт в него вкладку с оболочкой; сессия открывается
 // второй вкладкой, а первая висела «⌘ 1» (пользователь, 08.12.2026: «убери эти вкладки лишние, а лучше не создавать»).
 // Закрывается только безымянная вкладка с одним терминалом-оболочкой без программы, созданным меньше минуты назад.
-function dropBlankTabs(spaceId) {
+// tab.new доходит до spaces() не сразу: без ожидания вкладка в пространстве ещё одна, и «1» висела, пока её не убирала
+// панель (sweepBlank), ~5 с (22:35, 08.12.2026). Ждём новую вкладку до 3 с.
+async function dropBlankTabs(spaceId) {
+  for (let i = 0; i < 20 && (spaces().find((s) => s.id === spaceId)?.tabs.length ?? 0) < 2; i++) await exec("sleep", ["0.15"]).catch(() => {});
   const sp = spaces().find((s) => s.id === spaceId);
   if (!sp || sp.tabs.length < 2) return;
   const terms = terminals();
@@ -621,7 +624,7 @@ export default class YggSidebar extends View {
       if (!r.ok) throw new Error(r.error ?? "не открылось рядом");
     }
     else run("tab.new", { space: spaceId, name, mod: "chat", props: p });
-    if (!split) dropBlankTabs(spaceId);
+    if (!split) void dropBlankTabs(spaceId);
     return chat;
   }
 
