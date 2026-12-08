@@ -2,7 +2,8 @@
 // Вместо встроенного workspace-status: «This computer · N agents» убраны, подсказка палитры осталась.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, window, keys, appHome, exec, openOverlay, updates, checking, spaces, panes, layout, props, notify } from "herdr";
+import { theme, run, window, keys, appHome, exec, openOverlay, closeOverlay, updates, checking, spaces, panes, terminals, layout, props, notify } from "herdr";
+import { randomBytes } from "crypto";
 
 const YELLOW = "#f5cd47";
 const alpha = (c, a) => (typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c + Math.round(a * 255).toString(16).padStart(2, "0") : c);
@@ -112,12 +113,48 @@ export default class YggStatus extends View {
   }
 
   // Весь список: включённые по времени запуска, выключенные — тусклые ниже. Под именем — последний прогон и итог.
+  // Последний прогон рутины — чатом в Herdr: дописать ему («затрекай время за вчера»; пользователь, 08.12.2026).
+  // Уже открыт — показать его. Пространство — проекта, в чьей папке шёл прогон (самое длинное совпадение; у рабочих
+  // копий <repo>-worktrees/<имя> — сам <repo>), нет такого — заводится новое, его пустая вкладка закрывается.
+  async openRun(x) {
+    const r = x.result;
+    if (!r?.file) return;
+    const open = panes().find((p) => p.mod === "chat" && String(p.props?.session ?? "").includes(r.session));
+    if (open) { run("pane.focus", { pane: open.id }); return closeOverlay(props().overlay); }
+    const cwd = r.cwd ?? x.cwd ?? "";
+    const root = cwd.replace(/-worktrees\/[^/]+\/?$/, "");
+    const norm = (f) => String(f ?? "").replace(/\/$/, "");
+    const fit = (s) => !s.machine && s.folder && (cwd === norm(s.folder) || cwd.startsWith(`${norm(s.folder)}/`) || root === norm(s.folder));
+    let sp = spaces().filter(fit).sort((a, b) => norm(b.folder).length - norm(a.folder).length)[0];
+    let fresh = false;
+    if (!sp) {
+      const name = root.split("/").filter(Boolean).pop() ?? "Рутины";
+      run("space.new", { name, folder: root || cwd, focus: false });
+      for (let i = 0; i < 20 && !(sp = spaces().find((s) => s.name === name && norm(s.folder) === norm(root || cwd))); i++) await exec("sleep", ["0.15"]).catch(() => {});
+      if (!sp) return notify({ title: "Не открыл прогон", body: "Не удалось завести пространство проекта", level: "error" });
+      fresh = true;
+    }
+    run("tab.new", { space: sp.id, name: x.name, mod: "chat", props: { chat: `c-${randomBytes(4).toString("hex")}`, provider: "claude", cwd: cwd || sp.folder, session: r.file } });
+    if (fresh) {
+      const s2 = spaces().find((s) => s.id === sp.id);
+      const terms = terminals();
+      for (const tab of s2?.tabs ?? []) {
+        if (tab.named || tab.panes !== 1) continue;
+        const own = terms.filter((y) => y.labels?.["herdr.tab"] === tab.id);
+        if (own.length === 1 && /(^|\/)-?(zsh|bash|fish|sh)$/.test(own[0].argv?.[0] ?? "") && Date.now() - (own[0].created_ms ?? 0) < 60000) run("tab.close", { id: tab.id });
+      }
+    }
+    closeOverlay(props().overlay);
+  }
+
   routinesView(t) {
     const list = this.routines ?? [];
     const row = (x, i) => v_flex().id(`rt-${i}`).w_full().px(8).py(5).gap(2).rounded(7).hover((s) => s.bg(t.hover))
       .opacity(x.enabled ? 1 : 0.5)
+      .when(Boolean(x.result?.file), (e) => e.cursor_pointer().on_click(() => { void this.openRun(x); }))
       .tooltip([`${x.name}`, `${SRC[x.src] ?? x.src} · ${x.schedule}${x.enabled ? "" : " · выключена"}`, x.cwd ? `папка: ${x.cwd}` : null,
-        x.result?.detail ? `последний итог: ${x.result.detail}` : null, x.result?.needs ? `нужно от тебя: ${x.result.needs}` : null].filter(Boolean).join("\n"))
+        x.result?.detail ? `последний итог: ${x.result.detail}` : null, x.result?.needs ? `нужно от тебя: ${x.result.needs}` : null,
+        x.result?.file ? "Клик — открыть последний прогон чатом и написать ему" : x.src === "claude" ? "Прогонов за 8 дней нет — открыть нечего" : null].filter(Boolean).join("\n"))
       .child(h_flex().w_full().gap(7).items_center()
         .child(image(`mods/ygg-sidebar/icons/${x.src}.svg`).size(14).flex_none())
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(x.name))

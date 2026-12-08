@@ -107,7 +107,15 @@ for (const org of ls(CLAUDE)) for (const acc of ls(path.join(CLAUDE, org))) {
     const prev = runs.get(s.scheduledTaskId);
     if (prev && prev.at >= at) continue;
     const sum = s.postTurnSummary ?? {};
-    runs.set(s.scheduledTaskId, { at, status: sum.status_category ?? null, detail: sum.status_detail || s.turnWrapUp?.description || null, needs: sum.needs_action || null, title: s.title ?? null, running: !s.postTurnSummary && now - at < 30 * 60000 });
+    runs.set(s.scheduledTaskId, { at, status: sum.status_category ?? null, detail: sum.status_detail || s.turnWrapUp?.description || null, needs: sum.needs_action || null, title: s.title ?? null, running: !s.postTurnSummary && now - at < 30 * 60000,
+      session: s.cliSessionId ?? null, cwd: s.cwd ?? null });
+  }
+  // Файл переписки последнего прогона: по нему панель открывает его чатом (пользователь, 08.12.2026: «как мне здесь
+  // открыть сессию, чтобы ей управлять»). Прогоны идут под основным аккаунтом — ~/.claude/projects/*/<id>.jsonl.
+  const projects = path.join(H, ".claude/projects");
+  for (const r of runs.values()) {
+    if (!r.session) continue;
+    r.file = ls(projects).map((d) => path.join(projects, d, `${r.session}.jsonl`)).find((f) => fs.existsSync(f)) ?? null;
   }
   for (const t of st.scheduledTasks) {
     let next = null, text = "";
