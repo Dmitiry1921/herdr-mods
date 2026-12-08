@@ -397,13 +397,15 @@ export default class YggSidebar extends View {
     const shell = (a) => (a ?? []).length <= 2 && /(^|\/)-?(zsh|bash|fish|sh)$/.test(a?.[0] ?? "");
     for (const sp of live) {
       if (sp.machine || (sp.tabs ?? []).length < 2) continue;
-      const inSpace = all.filter((x) => x.labels?.["herdr.space"] === sp.id && x.state === "live");
+      // Соседи — и уже завершённые: чат, ради которого создавалось пространство, мог успеть закрыться (Ariadne, 08.12:
+      // хост c-4eb922d0 прожил 10 с, следующий чат открылся через 15,2 с после пустой вкладки — и «1» осталась).
+      const inSpace = all.filter((x) => x.labels?.["herdr.space"] === sp.id);
       for (const tab of sp.tabs) {
         if (tab.named || tab.panes !== 1) continue;
-        const own = inSpace.filter((x) => x.labels?.["herdr.tab"] === tab.id);
+        const own = inSpace.filter((x) => x.labels?.["herdr.tab"] === tab.id && x.state === "live");
         const b = own[0];
         if (own.length !== 1 || !shell(b.argv) || (b.foreground && !shell(b.foreground.argv)) || now - (b.created_ms ?? 0) > 300000) continue;
-        const next = inSpace.some((x) => x !== b && x.labels?.["herdr.tab"] !== tab.id && x.created_ms >= b.created_ms && x.created_ms - b.created_ms < 15000);
+        const next = inSpace.some((x) => x !== b && x.labels?.["herdr.tab"] !== tab.id && x.created_ms >= b.created_ms && x.created_ms - b.created_ms < 60000);
         if (next) Promise.resolve().then(() => run("tab.close", { id: tab.id, confirmed: true }));
       }
     }
