@@ -51,11 +51,12 @@ function codex(desktop, projects) {
     const rows = db.prepare(`select id, name, title, cwd, updated_at, created_at, ${hasProject ? "project_id" : "null as project_id"} from threads
       where archived = 0 and (first_user_message <> '' or title <> '') and source not like '{%' and source <> 'exec'
       and coalesce(originator, '') <> 'codex_exec' and updated_at >= ? order by updated_at desc`).all(Math.floor(since / 1000));
+    const pinned = new Set(desktop["pinned-thread-ids"] ?? []); // закреплённые в Codex — у него отдельным блоком, здесь в «Закреплённом»
     return rows.map((r) => {
       const assignment = desktop["thread-project-assignments"]?.[r.id];
       return { kind: "codex", id: r.id, title: nice(r.name, r.title), cwd: r.cwd,
         projectId: r.project_id ?? (assignment?.projectKind === "local" ? assignment.projectId : null),
-        at: r.updated_at * 1000, born: (r.created_at ?? r.updated_at) * 1000, busy: false };
+        at: r.updated_at * 1000, born: (r.created_at ?? r.updated_at) * 1000, busy: false, ...(pinned.has(r.id) ? { starred: true } : {}) };
     });
   } finally { db.close(); }
 }
@@ -95,21 +96,28 @@ function claude() {
 // Сессии DeepSeek Harness (~/.dsh/sessions/<папка>/session-<uuid>/session.v4.jsonl.zstd): каждая запись — свой кадр zstd,
 // CLI zstd читает их подряд. Папка и название — из записей session и session/title; без сообщений пользователя не показываем.
 function dsh() {
-  const root = path.join(process.env.DSH_HOME ?? path.join(H, ".dsh"), "sessions");
+  const home = process.env.DSH_HOME ?? path.join(H, ".dsh"), root = path.join(home, "sessions");
   if (!fs.existsSync(root)) return [];
   const out = [];
+  // Архив и закреплённые — как в самом DeepSeek Harness (storages/workspace.json, global.archivedSessionIds / pinnedSessionIds):
+  // одна логика архива для всех агентов (пользователь, 08.12.2026).
+  let ws = {};
+  try { ws = JSON.parse(fs.readFileSync(path.join(home, "storages/workspace.json"), "utf8"))?.global ?? {}; } catch {}
+  const bare = (x) => String(x).replace(/^session-/, "");
+  const archived = new Set((ws.archivedSessionIds ?? []).map(bare)), pinned = new Set((ws.pinnedSessionIds ?? []).map(bare));
+  for (const id of archived) gone.push(id);
   for (const a of fs.readdirSync(root)) for (const b of fs.readdirSync(path.join(root, a)).filter((x) => x.startsWith("session-"))) {
     const file = path.join(root, a, b, "session.v4.jsonl.zstd");
     try {
       const st = fs.statSync(file), at = st.mtimeMs;
-      if (at < since) continue;
+      if (at < since || archived.has(b.slice(8))) continue;
       const recs = execFileSync("zstd", ["-dcq", file], { maxBuffer: 1 << 26, env: { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH}` } }).toString().split("\n").flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
       const cwd = recs.find((r) => r.type === "session")?.cwd;
       const first = recs.find((r) => r.type === "user/message");
       if (!cwd || !first) continue;
       const title = recs.findLast((r) => r.type === "session/title" && r.data?.title)?.data?.title
         ?? first.data?.message?.content?.find?.((c) => c.type === "text")?.text;
-      out.push({ kind: "deepseek", id: b.slice(8), title: nice(null, title), cwd, at, born: st.birthtimeMs || at, busy: false });
+      out.push({ kind: "deepseek", id: b.slice(8), title: nice(null, title), cwd, at, born: st.birthtimeMs || at, busy: false, ...(pinned.has(b.slice(8)) ? { starred: true } : {}) });
     } catch {}
   }
   return out;
