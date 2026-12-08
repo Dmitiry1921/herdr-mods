@@ -512,11 +512,14 @@ export default class YggSidebar extends View {
       .child(line())
       .when(m.archived.length > 0, (el) => el.child(head("Архив")).children(m.archived.map((a, i) =>
         item(`restore-${i}`, ico("archive-restore"), a.name ?? "Без названия", `В архиве с ${new Date(a.at).toLocaleDateString("ru")}. Клик — вернуть чатом`, done(async () => {
-          if (!a.session || a.machine) return;
+          if (!a.session) return;
           setShared("ygg.hidden", (shared("ygg.hidden") ?? []).filter((id) => !String(a.session).includes(id)));
-          if (a.kind === "codex") await ops("unarchive", "codex", a.session);
-          const [to] = await this.ensure(r.ss.filter((x) => x.name === a.space));
-          if (to) await this.openChat(to, a.name, a.kind, a.cwd, a.session);
+          // с сервера: просто снова в списке проекта (открыть — кликом по ней), чатом отсюда её не поднять
+          if (!a.machine) {
+            if (a.kind === "codex") await ops("unarchive", "codex", a.session);
+            const [to] = await this.ensure(r.ss.filter((x) => x.name === a.space));
+            if (to) await this.openChat(to, a.name, a.kind, a.cwd, a.session);
+          }
           const raw = await readTextFile(ARCHIVE());
           const list = JSON.parse(raw ?? "[]").filter((x) => !(x.at === a.at && x.session === a.session));
           await writeTextFile(ARCHIVE(), `${JSON.stringify(list, null, 2)}\n`, raw);
@@ -634,9 +637,11 @@ export default class YggSidebar extends View {
         setShared("ygg.hidden", [...(shared("ygg.hidden") ?? []).slice(-50), e.id]);
         // Codex — по id: файл после архива переезжает в archived_sessions, и старый путь «вернуть» уже не найдёт.
         const session = e.kind === "codex" ? e.id : e.file ?? e.id;
-        await this.toArchive({ name: e.title ?? null, kind: e.kind, session, cwd: e.cwd, space: project.name, machine: null });
-        if (e.kind === "codex") await ops("archive", "codex", session);
-      }), !remote, "она на сервере: вернуть из архива её пока нельзя"));
+        await this.toArchive({ name: e.title ?? null, kind: e.kind, session, cwd: e.cwd, space: project.name, machine: project.machine ?? null });
+        // На сервере — только из панели: Codex там архивирует свой демон, отсюда его не достать (пользователь,
+        // 08.12.2026: «с хуя ли я не могу архивировать сессию на сервере»).
+        if (e.kind === "codex" && !remote) await ops("archive", "codex", session);
+      })));
   }
 
   // Меню сессии (правый клик): переименовать, закрепить, форк, перенести, скопировать, архивировать.
