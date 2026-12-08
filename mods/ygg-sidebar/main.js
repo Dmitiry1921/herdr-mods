@@ -407,6 +407,46 @@ export default class YggSidebar extends View {
         if (next) Promise.resolve().then(() => run("tab.close", { id: tab.id, confirmed: true }));
       }
     }
+    this.autoChat(live, all);
+  }
+
+  // Сессия Claude терминалом → чат, как кнопка «Открыть чатом», только сама: кто бы её ни открыл (Yggdrasil доставляет
+  // ответы из Loop через `claude --resume <id> <сообщение>` в новой вкладке). Пользователь, 08.12.2026: «мне в Herdr эти
+  // терминалы не нужны… там нельзя голосом». Ждёт конца хода (агент не работает и не спрашивает): чат продолжит ту же
+  // переписку с того же файла, аккаунт — по папке файла. Вкладка с одним терминалом Claude, не спящая, на этом Mac.
+  autoChat(live, all) {
+    const UUID = "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})";
+    this.autoFile ??= {};
+    this.autoAt ??= {};
+    this.autoDone ??= new Set();
+    for (const sp of live) {
+      if (sp.machine) continue;
+      for (const tab of sp.tabs ?? []) {
+        if (tab.panes !== 1 || this.autoDone.has(tab.id)) continue;
+        const own = all.filter((x) => x.labels?.["herdr.tab"] === tab.id && x.state === "live");
+        const term = own[0];
+        if (own.length !== 1 || term.labels?.["herdr-chat.role"] || term.labels?.["ygg.parked"]) continue;
+        const id = (term.argv ?? []).join(" ").match(new RegExp(`--(?:resume|session-id)[ =]${UUID}`))?.[1];
+        if (!id) continue;
+        const st = typeof term.status === "string" ? term.status : term.status?.state;
+        if (st !== "done" && st !== "idle") continue;
+        if (!(id in this.autoFile) || (this.autoFile[id] === null && Date.now() - (this.autoAt[id] ?? 0) > 5000)) {
+          this.autoAt[id] = Date.now();
+          if (!(id in this.autoFile)) this.autoFile[id] = undefined;
+          exec("sh", ["-c", 'ls "$HOME"/.claude/projects/*/"$0".jsonl "$1"/data/ygg-settings/claude/*/projects/*/"$0".jsonl 2>/dev/null | head -1', id, appHome()])
+            .then((r) => { this.autoFile[id] = r.stdout.trim() || null; }).catch(() => { this.autoFile[id] = null; });
+          continue;
+        }
+        const file = this.autoFile[id];
+        if (!file) continue;
+        this.autoDone.add(tab.id);
+        const p = { chat: `c-${randomBytes(4).toString("hex")}`, provider: "claude", cwd: term.cwd || sp.folder, session: file };
+        Promise.resolve().then(() => {
+          run("tab.new", { space: sp.id, name: tab.name, mod: "chat", props: p, focus: Boolean(sp.active && tab.active) });
+          run("tab.close", { id: tab.id, confirmed: true });
+        });
+      }
+    }
   }
 
   // Меню проекта: объединить с другим, архив его сессий, разъединить, убрать пустой, файл настроек.
