@@ -53,7 +53,23 @@ for (const e of ["pcm", "txt", "stop", "done", "err", "lvl", "live"]) fs.rmSync(
 // замком (server.lock), остальные ждут его до минуты; отдельный сторож гасит сервер через 10 минут без диктовок
 // (server.used — когда им пользовались).
 const DIR = base.slice(0, base.lastIndexOf("/"));
-const SRV = `${DIR}/server.json`, USED = `${DIR}/server.used`, LOCK = `${DIR}/server.lock`;
+// Движок: GigaAM v4 от Сбера (пользователь, 08.12.2026: «ставь её сразу» — whisper выдумывал титры субтитров на паузах);
+// whisper — запасной: пока GigaAM ставится (gigaam-setup.sh, в фоне при первой диктовке), если не поднялась, или
+// если в <dictate>/engine.txt написано «whisper». У каждого движка свой общий сервер: server[-gigaam].json/.used/.lock.
+const GIGA = `${H}/.cache/gigaam`, HERE = new URL(".", import.meta.url).pathname;
+const want = (() => { try { return fs.readFileSync(`${DIR}/engine.txt`, "utf8").trim(); } catch { return ""; } })();
+if (want !== "whisper" && !fs.existsSync(`${GIGA}/ready`)) {
+  let started = 0;
+  try { started = fs.statSync(`${GIGA}/setup.started`).mtimeMs; } catch {}
+  if (Date.now() - started > 30 * 60000) {
+    try { fs.mkdirSync(GIGA, { recursive: true }); fs.writeFileSync(`${GIGA}/setup.started`, ""); } catch {}
+    spawn("sh", [`${HERE}gigaam-setup.sh`], { env, stdio: "ignore", detached: true }).unref();
+  }
+}
+let engine = want !== "whisper" && fs.existsSync(`${GIGA}/ready`) ? "gigaam" : "whisper";
+let SRV, USED, LOCK;
+const useEngine = (e) => { engine = e; const x = e === "gigaam" ? "-gigaam" : ""; SRV = `${DIR}/server${x}.json`; USED = `${DIR}/server${x}.used`; LOCK = `${DIR}/server${x}.lock`; };
+useEngine(engine);
 const touch = () => { try { fs.writeFileSync(USED, String(Date.now())); } catch {} };
 const alive = async (p) => { try { await fetch(`http://127.0.0.1:${p}/`, { signal: AbortSignal.timeout(5000) }); return true; } catch { return false; } };
 const REAPER = `const fs=require("fs");const [srv,used,pid]=process.argv.slice(1);setInterval(()=>{let s=null;try{s=JSON.parse(fs.readFileSync(srv,"utf8"))}catch{}
@@ -68,7 +84,7 @@ async function ensureServer() {
     let pidAlive = false;
     if (cur?.pid) { try { process.kill(cur.pid, 0); pidAlive = true; } catch {} }
     // сервер старой версии (без детектора речи) — погасить, поднимется новый
-    if (cur?.port && pidAlive && cur.rev !== SERVER_REV && !(cur.rev === 0 && !fs.existsSync(VAD))) {
+    if (engine === "whisper" && cur?.port && pidAlive && cur.rev !== SERVER_REV && !(cur.rev === 0 && !fs.existsSync(VAD))) {
       try { process.kill(cur.pid); } catch {}
       fs.rmSync(SRV, { force: true });
       await sleep(300);
@@ -88,7 +104,7 @@ async function ensureServer() {
     }
     try {
       const port = 47600 + Math.floor(Math.random() * 300);
-      if (!fs.existsSync(VAD)) {
+      if (engine === "whisper" && !fs.existsSync(VAD)) {
         try {
           const r = await fetch(VAD_URL, { signal: AbortSignal.timeout(20000) });
           const b = Buffer.from(await r.arrayBuffer());
@@ -96,7 +112,8 @@ async function ensureServer() {
         } catch {}
       }
       const vad = fs.existsSync(VAD) ? ["--vad", "-vm", VAD] : [];
-      const srv = spawn("whisper-server", ["-m", MODEL, "-l", "ru", "-t", String(Math.max(4, Math.min(8, os.availableParallelism() - 2))), ...vad, "--host", "127.0.0.1", "--port", String(port)], { env, stdio: "ignore", detached: true });
+      const srv = engine === "gigaam" ? spawn(`${GIGA}/venv/bin/python`, [`${HERE}gigaam-server.py`, String(port)], { env, stdio: "ignore", detached: true })
+        : spawn("whisper-server", ["-m", MODEL, "-l", "ru", "-t", String(Math.max(4, Math.min(8, os.availableParallelism() - 2))), ...vad, "--host", "127.0.0.1", "--port", String(port)], { env, stdio: "ignore", detached: true });
       srv.unref();
       // без детектора — rev 0: заменится, когда файл детектора появится; скачать снова — при следующем запуске сервера
       fs.writeFileSync(SRV, JSON.stringify({ port, pid: srv.pid, at: Date.now(), rev: vad.length ? SERVER_REV : 0 }));
@@ -202,6 +219,8 @@ async function hear(pcm, best = false) {
     catch { port = (await ensureServer()) ?? port; r = await fetch(`http://127.0.0.1:${port}/inference`, { method: "POST", body: form }); }
     return (await r.text()).replace(/\[[^\]]*\]/g, "").replace(/\s+/g, " ").trim();
   };
+  // GigaAM подсказок не берёт и на паузах не выдумывает: один проход
+  if (engine === "gigaam") return fix(junk(await ask("")));
   let t = await ask(join(HINT, done.slice(-200)));
   // С подсказкой whisper иногда принимает речь за её продолжение и съедает начало: ответ начинается с «...» или «- »
   // («...приключилась» вместо «Какая-то хуйня приключилась»). Тогда ещё раз без словаря.
@@ -225,7 +244,12 @@ const JUNK = [
 ];
 const junk = (t) => JUNK.reduce((s, re) => s.replace(re, " "), t).replace(/\s+/g, " ").replace(/\s+([,.!?…])/g, "$1").trim();
 // Частые промахи по терминам, которые подсказка не всегда исправляет.
-const FIXES = [[/\b(Clod|Clodd|Clode|Claud|Klod)\b/g, "Claude"], [/(^|[^\p{L}])Клоу?д(а|у|ом|е)?(?![\p{L}])/gu, "$1Claude"],
+// GigaAM пишет английские термины по-русски: «клод», «джира», «хердр» — сюда же.
+const W = (re) => new RegExp(String.raw`(^|[^\p{L}])(?:${re})(?![\p{L}])`, "giu");
+const FIXES = [[/\b(Clod|Clodd|Clode|Claud|Klod)\b/g, "Claude"], [/(^|[^\p{L}])[Кк]лоу?д(а|у|ом|е)?(?![\p{L}])/gu, "$1Claude"],
+  [W("х[её]рд[её]?р\\p{L}{0,2}|гердр\\p{L}{0,2}"), "$1Herdr"], [W("джир\\p{L}{0,2}"), "$1Jira"],
+  [W("игг?драсил\\p{L}{0,2}"), "$1Yggdrasil"], [W("гитхаб\\p{L}{0,2}"), "$1GitHub"], [W("битбакет\\p{L}{0,2}"), "$1Bitbucket"],
+  [W("конфлюенс\\p{L}{0,2}"), "$1Confluence"], [W("дженкинс\\p{L}{0,2}"), "$1Jenkins"], [W("тайпскрипт\\p{L}{0,2}"), "$1TypeScript"],
   [/\b(Herber|Herder|Herd-r|Hurdr)\b/g, "Herdr"], [/\bJiro\b/g, "Jira"]];
 const fix = (t) => FIXES.reduce((s, [re, to]) => s.replace(re, to), t);
 // Внутри текущей фразы слово закрепляется, когда два прохода подряд прочли его одинаково (LocalAgreement из
@@ -274,7 +298,8 @@ setInterval(() => {
 
 // Сервер общий: обычно уже поднят. Пока поднимается (холодный — до минуты), запись уже идёт и потом распознаётся.
 port = await ensureServer();
-if (!port) await end("Не поднялся whisper-server за минуту");
+if (!port && engine === "gigaam") { useEngine("whisper"); port = await ensureServer(); }
+if (!port) await end("Не поднялся сервер распознавания за минуту");
 
 let last = 0, from = 0;
 // Сначала дописать готовые фразы (каждая — один раз), потом текущую. Показывается готовое + текущее.
@@ -303,7 +328,7 @@ try {
   if (pcm && pcm.length > RATE * BYTES && !process.env.DICTATE_FILE) {
     fs.mkdirSync(rec, { recursive: true });
     fs.writeFileSync(`${rec}/${name}.wav`, wav(pcm));
-    fs.writeFileSync(`${rec}/${name}.whisper.txt`, done);
+    fs.writeFileSync(`${rec}/${name}.${engine}.txt`, done);
     const old = fs.readdirSync(rec).filter((f) => f.endsWith(".wav")).map((f) => [f, fs.statSync(`${rec}/${f}`).mtimeMs]).sort((x, y) => y[1] - x[1]).slice(20);
     for (const [f] of old) for (const e of [".wav", ".whisper.txt", ".gigaam.txt"]) fs.rmSync(`${rec}/${f.slice(0, -4)}${e}`, { force: true });
   }
