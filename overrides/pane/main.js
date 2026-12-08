@@ -6,7 +6,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout, openOverlay, closeOverlay, spaces, shared, window, settings } from "herdr";
+import { panes, props, run, theme, home, layout, openOverlay, closeOverlay, spaces, shared, window, settings, terminals } from "herdr";
 
 function findNode(node, id) {
   if (node?.id === id) return node;
@@ -126,7 +126,9 @@ export default class Pane extends View {
     const pane = p.pane;
     const bottom = paneFrame(layout())?.header?.position === "bottom";
     const root = layout(), barHidden = Boolean(findNode(root, "tabs")?.hidden);
-    const mine = panes().filter((x) => x.tab === p.tab);
+    // скрытый терминал хоста чата — не панель: кнопки в шапке последней видимой (как ygg-status syncTopBar)
+    const hosts = new Set(terminals().filter((x) => x.labels?.["herdr-chat.role"] === "host").map((x) => x.address));
+    const mine = panes().filter((x) => x.tab === p.tab && !hosts.has(x.terminal));
     const last = mine[mine.length - 1]?.pane === pane, first = mine[0]?.pane === pane;
     // Верхняя полоса скрыта, а боковая свёрнута: кнопки окна macOS ложатся на шапку первой панели — отступ, как у полосы.
     const w = window(), sidebar = findNode(root, "sidebar");

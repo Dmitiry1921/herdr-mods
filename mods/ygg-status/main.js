@@ -258,7 +258,10 @@ export default class YggStatus extends View {
   // Здесь, а не в ygg-tabs: скрытая полоса сама себя не вернёт, а нижняя строка видна всегда.
   syncTopBar() {
     const tab = spaces().find((s) => s.active)?.tabs?.find((x) => x.active);
-    const ps = tab ? panes().filter((p) => p.tab === tab.id) : [];
+    // Скрытый терминал хоста чата — панель вкладки, но не видна: это не сплит (иначе у вкладки чата пропадали полоса
+    // и её кнопки «+», сводка, файлы, изменения — пользователь, 08.12.2026).
+    const hosts = new Set(terminals().filter((x) => x.labels?.["herdr-chat.role"] === "host").map((x) => x.address));
+    const ps = tab ? panes().filter((p) => p.tab === tab.id && !hosts.has(p.terminal)) : [];
     const split = ps.length > 1 && !ps.some((p) => p.zoomed);
     const find = (n) => (n?.id === "tabs" ? n : (n?.children ?? []).map(find).find(Boolean) ?? null);
     const bar = find(layout());
