@@ -380,6 +380,10 @@ const here = (desktop = desktopState(), extra = []) => {
     const cache = prStates(allPrs);
     for (const e of items) if (e.prs) e.prs = e.prs.map((x) => ({ n: x.n, url: x.url, state: cache[`${x.repo}#${x.n}`]?.state ?? x.state ?? null }));
   }
+  // Приложение Claude само архивирует сессию через 7 дней без активности (archiveSetAtMs − lastActivityAt ≈ 7,00 сут у его
+  // архивов; избранные не трогает). Сессии Claude, которых в приложении нет (начаты в Herdr), — по тому же правилу.
+  const WEEK = 7 * 86400000;
+  for (const e of items) if (e.kind === "claude" && e.file && !e.starred && e.last && Date.now() - e.last > WEEK && !gone.includes(e.id)) gone.push(e.id);
   const archived = new Set(gone);
   return { items: items.filter((e) => !retired.has(e.file ? path.basename(e.file, ".jsonl") : e.id) && !stale.has(e.id) && !archived.has(e.id)), projects, gone, known: chats, routes, home: H,
     roots: roots([...items.map((e) => e.cwd), ...projects.map((p) => p.folder), ...extra]) };
