@@ -296,4 +296,16 @@ while (!fs.existsSync(`${base}.stop`)) {
 mic.kill("SIGINT");
 await Promise.race([micDone, sleep(2000)]);
 try { await pass(true); } catch {}
+// Последние 20 записей с текстом whisper — в <dictate>/rec: сравнить модели на настоящем голосе (пользователь,
+// 08.12.2026: «ставь GigaAM»). Только локально; старше 20-й удаляются.
+try {
+  const pcm = read(), rec = `${DIR}/rec`, name = base.slice(base.lastIndexOf("/") + 1);
+  if (pcm && pcm.length > RATE * BYTES && !process.env.DICTATE_FILE) {
+    fs.mkdirSync(rec, { recursive: true });
+    fs.writeFileSync(`${rec}/${name}.wav`, wav(pcm));
+    fs.writeFileSync(`${rec}/${name}.whisper.txt`, done);
+    const old = fs.readdirSync(rec).filter((f) => f.endsWith(".wav")).map((f) => [f, fs.statSync(`${rec}/${f}`).mtimeMs]).sort((x, y) => y[1] - x[1]).slice(20);
+    for (const [f] of old) for (const e of [".wav", ".whisper.txt", ".gigaam.txt"]) fs.rmSync(`${rec}/${f.slice(0, -4)}${e}`, { force: true });
+  }
+} catch {}
 await end(fs.existsSync(`${base}.txt`) && fs.readFileSync(`${base}.txt`, "utf8") ? null : "Не расслышал");
