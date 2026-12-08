@@ -12,6 +12,22 @@ import { sameFolder, sessionProjects } from "./project-catalog.js";
 import { ProjectDialog } from "./project-dialog.js";
 import { ACCOUNT_PICKER_KEY, ACCOUNT_ROUTES_KEY, PRIMARY, PROFILES_KEY, SESSION_NODE as RUN, SESSION_OP_TIMEOUT, claudeEnvArgs, parseProfiles, profileForSession, profilesFile, sessionOpsArgs } from "./claude-profiles.mjs";
 
+// Пустая вкладка новорождённого пространства. space.new всегда кладёт в него вкладку с оболочкой; сессия открывается
+// второй вкладкой, а первая висела «⌘ 1» (пользователь, 08.12.2026: «убери эти вкладки лишние, а лучше не создавать»).
+// Закрывается только безымянная вкладка с одним терминалом-оболочкой без программы, созданным меньше минуты назад.
+function dropBlankTabs(spaceId) {
+  const sp = spaces().find((s) => s.id === spaceId);
+  if (!sp || sp.tabs.length < 2) return;
+  const terms = terminals();
+  for (const tab of sp.tabs) {
+    if (tab.named || tab.panes !== 1) continue;
+    const own = terms.filter((x) => x.labels?.["herdr.tab"] === tab.id.split("/").pop());
+    const shell = (a) => (a ?? []).length <= 2 && /(^|\/)-?(zsh|bash|fish|sh)$/.test(a?.[0] ?? "");
+    if (own.length === 1 && shell(own[0].argv) && (!own[0].foreground || shell(own[0].foreground.argv))
+      && Date.now() - (own[0].created_ms ?? 0) < 60000) run("tab.close", { id: tab.id });
+  }
+}
+
 // Прокрутка с тонким полупрозрачным ползунком (2 px). Ширину встроенной полосы gpui задать не даёт, а смещение не отдаёт,
 // поэтому прокрутка своя, как в ленте чата: колесо и трекпад двигают содержимое, ползунок рисуется по тем же числам.
 // fill: true растягивается (flex_1), "full" во весь родитель, число — высота в пикселях.
@@ -467,6 +483,7 @@ export default class YggSidebar extends View {
       if (!r.ok) throw new Error(r.error ?? "не открылось рядом");
     }
     else run("tab.new", { space: spaceId, name, mod: "chat", props: p });
+    if (!split) dropBlankTabs(spaceId);
     return chat;
   }
 

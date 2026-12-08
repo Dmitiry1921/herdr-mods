@@ -6,10 +6,26 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Popover } from "gpui-base";
-import { spaces, machines, run, exec, theme, appHome, props, openOverlay, closeOverlay, shared, readTextFile } from "herdr";
+import { spaces, terminals, machines, run, exec, theme, appHome, props, openOverlay, closeOverlay, shared, readTextFile } from "herdr";
 import { PRIMARY, accountFor, parseProfiles, profilesFile } from "./claude-profiles.mjs";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
+
+// Пустая вкладка новорождённого пространства. space.new всегда кладёт в него вкладку с оболочкой; сессия открывается
+// второй вкладкой, а первая висела «⌘ 1» (пользователь, 08.12.2026: «убери эти вкладки лишние, а лучше не создавать»).
+// Закрывается только безымянная вкладка с одним терминалом-оболочкой без программы, созданным меньше минуты назад.
+function dropBlankTabs(spaceId) {
+  const sp = spaces().find((s) => s.id === spaceId);
+  if (!sp || sp.tabs.length < 2) return;
+  const terms = terminals();
+  for (const tab of sp.tabs) {
+    if (tab.named || tab.panes !== 1) continue;
+    const own = terms.filter((x) => x.labels?.["herdr.tab"] === tab.id.split("/").pop());
+    const shell = (a) => (a ?? []).length <= 2 && /(^|\/)-?(zsh|bash|fish|sh)$/.test(a?.[0] ?? "");
+    if (own.length === 1 && shell(own[0].argv) && (!own[0].foreground || shell(own[0].foreground.argv))
+      && Date.now() - (own[0].created_ms ?? 0) < 60000) run("tab.close", { id: tab.id });
+  }
+}
 
 const ICONS = "mods/ygg-new/icons";
 const SIDEBAR = "mods/ygg-sidebar/icons";
@@ -343,6 +359,7 @@ export default class YggNew extends View {
         // Из кнопки разделения в заголовке панели: чат рядом, в той же вкладке.
         if (props()?.split) run("pane.split", { ...props().split, mod: "chat", props: cp });
         else run("tab.new", { space: here, name, mod: "chat", props: cp });
+        dropBlankTabs(here);
         exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/start.mjs`, chat, model, mode[this.agent] ?? "", text, JSON.stringify(images)], { timeout: 90000 }).catch(() => {});
       } else {
         // Сюда доходит только Claude: Codex и на сервере открывается чатом.
@@ -350,6 +367,7 @@ export default class YggNew extends View {
         const av = ["sh", "-c", 'cd "$0" && exec "$@"', cwd, ...argv];
         if (props()?.split) run("pane.split", { ...props().split, argv: av });
         else run("tab.new", { space: sp.id, name, argv: av });
+        dropBlankTabs(sp.id);
       }
       closeOverlay(props().overlay);
     } catch (e) {
