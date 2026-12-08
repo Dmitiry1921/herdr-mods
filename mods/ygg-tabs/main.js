@@ -111,31 +111,56 @@ export default class Tabs extends View {
     // лимит) — можно: чат продолжит ту же сессию, открытый в терминале диалог пропадёт (пользователь, 07.12.2026:
     // кнопка гасла на диалоге «Autocompact» и на «weekly limit»). Состояние — у самого терминала (terminals(): слово).
     const st = (typeof term.status === "string" ? term.status : term.status?.state) ?? cur.status;
-    return { kind, id, cwd: term.cwd, file: this.hist[id], busy: st === "working", asking: st === "blocked" };
+    return { kind, id, cwd: term.cwd, file: this.hist[id], busy: st === "working", asking: st === "blocked", address: term.address };
+  }
+
+  toChat(p) {
+    run("tab.new", { space: p.space, name: p.name, mod: "chat", props: { chat: `c-${randomBytes(4).toString("hex")}`, provider: p.kind, cwd: p.cwd, session: p.file } });
+    run("tab.close", { id: p.tab, confirmed: true });
+  }
+
+  // Отложенный переход: ход кончился — открыть чатом. Сессии от Yggdrasil работают почти без пауз, и кнопка была
+  // серой всегда (пользователь, 08.12.2026: «сколько можно»). Теперь клик во время хода ждёт его конца.
+  pendingChat() {
+    const p = this.after;
+    if (!p) return;
+    const term = terminals().find((x) => x.labels?.["herdr.tab"] === p.tab && x.state === "live" && x.labels?.["herdr-chat.role"] !== "host");
+    if (!term) { this.after = null; return; }
+    const st = typeof term.status === "string" ? term.status : term.status?.state;
+    if (st === "working") return;
+    this.after = null;
+    Promise.resolve().then(() => this.toChat(p));
   }
 
   chatButton(x, cur, space, t) {
-    const ok = Boolean(x.file) && !x.busy;
+    const ok = Boolean(x.file);
+    const waiting = this.after?.tab === cur.id;
     const tip = x.file === undefined ? "Ищу историю сессии"
       : !x.file ? "Чатом не открыть: история этой сессии не сохраняется"
-      : x.busy ? "Агент работает. Переключить можно после хода"
+      : waiting ? "Откроется чатом, как только агент закончит ход. Клик ещё раз — прервать ход и открыть сейчас"
+      : x.busy ? "Агент работает. Клик — открыть чатом, как только закончит ход (дважды — прервать и открыть сейчас)"
       : x.asking ? "Открыть чатом. Клик — закрыть терминал и продолжить сессию в чате (открытый в терминале вопрос пропадёт)"
       : "Открыть чатом. Клик — закрыть терминал и продолжить эту сессию в чате";
     // Заметная кнопка с подписью: один значок в заголовке терялся.
     return h_flex().id("to-chat").h(24).px(8).gap(5).flex_none().items_center().rounded(6).tooltip(tip).text_size(12.5)
-      .border_1().border_color(t.border).text_color(ok ? t.foreground : t.dim).opacity(ok ? 1 : 0.6)
+      .border_1().border_color(waiting ? "#d9a53f" : t.border).text_color(waiting ? "#d9a53f" : ok ? t.foreground : t.dim).opacity(ok ? 1 : 0.6)
       .when(ok, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
         if (!ok) return;
-        run("tab.new", { space: space.id, name: cur.name, mod: "chat", props: { chat: `c-${randomBytes(4).toString("hex")}`, provider: x.kind, cwd: x.cwd, session: x.file } });
-        run("tab.close", { id: cur.id, confirmed: true });
+        const p = { tab: cur.id, space: space.id, name: cur.name, kind: x.kind, cwd: x.cwd, file: x.file };
+        if (!x.busy) { this.after = null; return this.toChat(p); }
+        // второй клик во время ожидания — прервать ход (Esc агенту), переход случится, как только он остановится
+        if (waiting && x.address) exec("sh", ["-c", 'exec "${HC:-$HOME/.local/bin/hc}" interrupt "$0"', x.address]).catch(() => {});
+        this.after = p;
+        cx.notify();
       })
-      .child(svg("mods/ygg-sidebar/icons/chat.svg").size(13)).child("Открыть чатом");
+      .child(svg("mods/ygg-sidebar/icons/chat.svg").size(13)).child(waiting ? "Откроется после хода…" : "Открыть чатом");
   }
 
   render() {
+    this.pendingChat();
     const t = theme();
     const space = spaces().find(p => p.active);
     const shown = space?.tabs ?? [];
