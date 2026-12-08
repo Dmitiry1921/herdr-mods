@@ -137,6 +137,17 @@ function transcriptTitle(file, size) {
     return raw ? JSON.parse(`"${raw}"`) : null;
   } catch { return null; }
 }
+// Время последней записи переписки (поле timestamp в хвосте): mtime файла не годится — открытие чатом дописывает
+// служебные строки, и устаревшая копия выглядела свежей (пользователь, 08.12.2026).
+function lastWrite(file, size) {
+  try {
+    const n = Math.min(size, 262144), fd = fs.openSync(file, "r");
+    let text;
+    try { const b = Buffer.alloc(n); fs.readSync(fd, b, 0, n, size - n); text = b.toString("utf8"); } finally { fs.closeSync(fd); }
+    const m = [...text.matchAll(/"timestamp":"([^"]+)"/g)].at(-1)?.[1];
+    return m ? Date.parse(m) || null : null;
+  } catch { return null; }
+}
 // Бриф продолжения от Yggdrasil («🗄 Yggdrasil · продолжение KEY. Работу по KEY вела сессия «KEY: суть» …») — не название:
 // из него — название прежней сессии, иначе ключ задачи (сессия Yggdrasil, 08.12.2026: все копии звались «🗄 Yggdrasil · продолжение…»).
 function briefTitle(first) {
@@ -159,6 +170,7 @@ function known(items, routes) {
         for (const v of [file && path.basename(file), s.session, s.sessionId, s.threadId]) { const m = String(v ?? "").match(UUID); if (m) out.push({ chat: s.chat, id: m[0] }); }
         const id = file && path.basename(file, ".jsonl");
         if (s.provider !== "claude" || !s.cwd || !file?.startsWith(profiles) || !UUID.test(id)) continue;
+        if (items.some((x) => x.id === id)) continue; // у одной сессии бывает несколько чатов: в списке она одна
         const st = fs.statSync(file);
         const fd = fs.openSync(file, "r");
         let start;
@@ -174,7 +186,7 @@ function known(items, routes) {
             return typeof c === "string" ? [c] : c?.filter((b) => b.type === "text").map((b) => b.text) ?? [];
           } catch { return []; }
         }).find(Boolean);
-        items.push({ kind: "claude", id, title: nice(transcriptTitle(file, st.size), briefTitle(first)), cwd: s.cwd, file, at: st.mtimeMs, born: route?.born ?? st.birthtimeMs });
+        items.push({ kind: "claude", id, title: nice(transcriptTitle(file, st.size), briefTitle(first)), cwd: s.cwd, file, at: st.mtimeMs, born: route?.born ?? st.birthtimeMs, last: lastWrite(file, st.size) });
       } catch {}
     }
   } catch {}
@@ -251,7 +263,17 @@ const here = (desktop = desktopState(), extra = []) => {
     const p = e.parent ?? parentOf.get(e.id) ?? null;
     e.parent = p && copyOf.has(p) ? copyOf.get(p) : p;
   }
-  return { items: items.filter((e) => !retired.has(e.file ? path.basename(e.file, ".jsonl") : e.id)), projects, gone, known: chats, routes, home: H,
+  // Копий одной исходной несколько (её уводили на аккаунт из разных чатов): в списке только та, где переписка свежее,
+  // остальные — устаревшие дубли с тем же названием; открыл не ту — потерял свежий ответ (пользователь, 08.12.2026).
+  const lastOf = new Map(items.filter((e) => e.last).map((e) => [e.id, e.last]));
+  const stale = new Set();
+  for (const list of copies.values()) {
+    const uniq = [...new Set(list)].filter((c) => lastOf.has(c));
+    if (uniq.length < 2) continue;
+    const best = uniq.reduce((a, b) => (lastOf.get(b) > lastOf.get(a) ? b : a));
+    for (const c of uniq) if (c !== best) stale.add(c);
+  }
+  return { items: items.filter((e) => !retired.has(e.file ? path.basename(e.file, ".jsonl") : e.id) && !stale.has(e.id)), projects, gone, known: chats, routes, home: H,
     roots: roots([...items.map((e) => e.cwd), ...projects.map((p) => p.folder), ...extra]) };
 };
 
