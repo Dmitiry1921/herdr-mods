@@ -65,6 +65,7 @@ function codex(desktop, projects) {
 const gone = [];
 // Пул-реквесты сессий приложения Claude (поле prs его записи) — и архивных: копия на другом аккаунте наследует их от исходной.
 const appPrs = new Map();
+const appVisible = new Set(); // сессии, которые приложение Claude показывает в проектах
 
 function claude() {
   const root = path.join(H, "Library/Application Support/Claude/claude-code-sessions");
@@ -85,6 +86,7 @@ function claude() {
         if (s.isArchived && s.cliSessionId) gone.push(s.cliSessionId);
         // Прогоны рутин («Work log», scheduledTaskId) приложение Claude в списке проекта не показывает — они в рутинах.
         if (s.isArchived || s.scheduledTaskId || at < since || !s.cliSessionId || !s.cwd) continue;
+        appVisible.add(s.cliSessionId);
         out.push({ kind: "claude", id: s.cliSessionId, title: s.title || "Без названия", cwd: s.cwd, at, born: s.createdAt ?? at, busy: running.has(s.cliSessionId), from: s.spawnedFrom?.sessionId ?? null, ...(s.isStarred ? { starred: true } : {}) });
       } catch {}
     }
@@ -385,7 +387,9 @@ const here = (desktop = desktopState(), extra = []) => {
   const WEEK = 7 * 86400000;
   for (const e of items) if (e.kind === "claude" && e.file && !e.starred && e.last && Date.now() - e.last > WEEK && !gone.includes(e.id)) gone.push(e.id);
   const archived = new Set(gone);
-  return { items: items.filter((e) => !retired.has(e.file ? path.basename(e.file, ".jsonl") : e.id) && !stale.has(e.id) && !archived.has(e.id)), projects, gone, known: chats, routes, home: H,
+  // Что видно в приложении Claude (не архив, не рутина) — панель показывает в проектах ровно эти сессии Claude.
+  const claudeApp = [...appVisible];
+  return { claudeApp, items: items.filter((e) => !retired.has(e.file ? path.basename(e.file, ".jsonl") : e.id) && !stale.has(e.id) && !archived.has(e.id)), projects, gone, known: chats, routes, home: H,
     roots: roots([...items.map((e) => e.cwd), ...projects.map((p) => p.folder), ...extra]) };
 };
 
@@ -425,10 +429,15 @@ for (const [machine, data] of Object.entries(machines)) {
 }
 // Чат каждой вкладки — из документа раскладки ядра: у спящей вкладки (не открывалась с запуска) панелей в panes() нет,
 // а терминалы её чата давно ушли — панель не знала, чья это сессия, и одна сессия висела четырьмя строками (08.12.2026).
-const tabChats = {};
+const tabChats = {}, tabDocs = {};
 try {
   const doc = JSON.parse(fs.readFileSync(path.join(H, ".local/state/herdr-core/default/docs.json"), "utf8"))?.["herdr-app"]?.value;
-  const walk = (n, tab) => { if (!n) return; const c = n.content?.props?.chat; if (c && n.content?.mod === "chat") tabChats[tab] ??= c; for (const k of n.children ?? []) walk(k, tab); };
+  const walk = (n, tab) => {
+    if (!n) return;
+    const pr = n.content?.props, c = pr?.chat;
+    if (c && n.content?.mod === "chat") { tabChats[tab] ??= c; tabDocs[tab] ??= { chat: c, provider: pr.provider ?? null, session: pr.session ? path.basename(String(pr.session), ".jsonl") : null }; }
+    for (const k of n.children ?? []) walk(k, tab);
+  };
   for (const sp of doc?.spaces ?? []) for (const tb of sp.tabs ?? []) walk(tb.root, tb.id);
 } catch {}
-process.stdout.write(JSON.stringify({ mac: here(desktop, cwdsArg[""] ?? []), machines, remoteProjects, tabChats }));
+process.stdout.write(JSON.stringify({ mac: here(desktop, cwdsArg[""] ?? []), machines, remoteProjects, tabChats, tabDocs }));

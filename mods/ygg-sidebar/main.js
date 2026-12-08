@@ -234,7 +234,10 @@ export default class YggSidebar extends View {
     const known = new Set([...(d.mac?.known ?? []).flatMap((k) => (typeof k === "string" ? [k] : this.openChats?.has(k.chat) ? [k.id] : [])), ...taken, ...[...(this.chatIds ?? [])].filter(([c]) => this.openChats?.has(c)).map(([, id]) => id)]);
     const out = [], seen = new Set();
     for (const sp of ss) for (const e of sp.ext ?? []) {
-      if (Boolean(e.starred) !== starred || this.retired.has(e.file) || known.has(e.id) || seen.has(e.id) || this.hiddenIds?.has(e.id) || this.archive.some((a) => String(a.session ?? "").includes(e.id))) continue;
+      const app = e.kind === "claude" && !sp.machine && this.ext?.mac?.claudeApp?.includes(e.id);
+      if (e.kind === "claude" && !sp.machine && !this.inClaudeApp(e.id)) continue;
+      if (Boolean(e.starred) !== starred || this.retired.has(e.file) || known.has(e.id) || seen.has(e.id)
+        || (!app && (this.hiddenIds?.has(e.id) || this.archive.some((a) => String(a.session ?? "").includes(e.id))))) continue;
       seen.add(e.id);
       out.push({ s: sp, ext: e });
     }
@@ -327,6 +330,21 @@ export default class YggSidebar extends View {
   }
 
   // PR сессии по её id: список внешних сессий знает их у всех (и у открытых чатов, и у вкладок).
+  // Сессия Claude видна в приложении Claude — сама или как её копия на другом аккаунте (копия → исходная по маршрутам).
+  // Пользователь, 08.12.2026: «в Herdr я должен видеть ровно то же самое, что в Claude».
+  inClaudeApp(id) {
+    const app = this.ext?.mac?.claudeApp;
+    if (!app || !id) return true; // старый сканер без списка — не прячем
+    if (this.appRaw !== this.ext) {
+      this.appRaw = this.ext;
+      this.appSet = new Set(app);
+      const base = (f) => String(f ?? "").split("/").pop().replace(/\.jsonl$/, "");
+      this.origOf = new Map(Object.values(this.claudeRoutes ?? {}).flatMap((r) => (r?.session ? (r.retired ?? []).map((f) => [base(r.session), base(f)]) : [])));
+    }
+    for (let x = id, i = 0; x && i < 8; x = this.origOf.get(x), i++) if (this.appSet.has(x)) return true;
+    return false;
+  }
+
   chatSidOf(chat) {
     if (!chat) return null;
     return this.chatIds?.get(chat) ?? (this.ext?.mac?.known ?? []).find((k) => typeof k !== "string" && k.chat === chat)?.id ?? null;
@@ -859,6 +877,9 @@ export default class YggSidebar extends View {
       cwd ??= t?.cwd ?? null;
     }
     if (!kind && chatPane) kind = chatPane.props?.provider ?? AGENT[tab.name?.toLowerCase()] ?? "claude";
+    // спящая вкладка чата: панелей в panes() нет — агент и сессия из документа раскладки (сканер, tabDocs)
+    const doc = this.ext?.tabDocs?.[tab.id];
+    if (!kind && doc) kind = AGENT[doc.provider] ?? doc.provider ?? "claude";
     const st = tab.status ?? top(ts.map((t) => t.status).filter(Boolean));
     // Упал с ошибкой (кончился лимит) — жёлтая точка, как «ждёт тебя»; открыл сессию — увидел, точка гаснет до следующей
     // ошибки (пользователь, 08.12.2026: «открыл 100500 раз, а жёлтый значок не уходит»). Отметку ставит render (errAck).
@@ -868,7 +889,7 @@ export default class YggSidebar extends View {
     chatId ??= chatPane?.props?.chat ?? this.ext?.tabChats?.[tab.id] ?? null;
     // Что говорит сам чат — первым: он знает, под каким аккаунтом работает сейчас.
     const claudeProfile = this.chatAccounts?.[chatId] ?? this.claudeRoutes[chatId]?.profile ?? (chatPane?.props?.claudeProfile || profileForSession(appHome(), chatPane?.props?.session));
-    return { kind, status, parked: !status && parked ? parked : null, sleepId: parked ?? claudeId, chatId,
+    return { kind, status, parked: !status && parked ? parked : null, sleepId: parked ?? claudeId, chatId, docSession: doc?.session ?? null,
       cwd: chatPane?.props?.cwd ?? cwd, subs, chat: Boolean(chatPane), title, claudeProfile };
   }
   // Чат Codex сервера живёт во вкладке на этом Mac: herdr-chat находит свою вкладку только в раскладке
@@ -1077,7 +1098,7 @@ export default class YggSidebar extends View {
     const ext = this.external(ss.filter((x) => !this.cfg.projects?.[x.name]?.noExternal), taken);
     // Боковые сессии Claude — под родителем, как в Claude. Родитель — сессия списка или вкладка (спящая или чат).
     const chatSid = new Map([...(this.chatIds ?? []), ...(this.ext?.mac?.known ?? []).filter((k) => typeof k !== "string").map((k) => [k.chat, k.id])]);
-    const sid = (x) => (x.ext ? x.ext.id : x.info.sleepId ?? chatSid.get(x.info.chatId) ?? null);
+    const sid = (x) => (x.ext ? x.ext.id : x.info.sleepId ?? chatSid.get(x.info.chatId) ?? x.info.docSession ?? null);
     // Одна сессия — одна строка. Спящие вкладки той же сессии (её открывали чатом снова — новой вкладкой) и вкладки
     // исходной, уведённой на другой аккаунт, когда у копии своя строка, — лишние (пользователь, 08.12.2026: в avia
     // четыре вкладки «AVIA-14299» одной d5f4f5c9 и её копия 9a2d3efe). Работающую и открытую сейчас не прячем.
@@ -1094,6 +1115,9 @@ export default class YggSidebar extends View {
       const keep = list.find((x) => !quiet(x)) ?? list.at(-1);
       for (const x of list) if (x !== keep && quiet(x)) drop.add(x);
     }
+    const busy = (x) => ["working", "blocked"].includes(x.info.status) || (x.tab.active && x.s.active);
+    // сессия неизвестна (у вкладки чата Claude нет даже записи о сессии) — в Claude её тоже нет
+    for (const x of items) if (!busy(x) && !x.s.machine && x.info.kind === "claude" && (!sid(x) || !this.inClaudeApp(sid(x)))) drop.add(x);
     for (let i = items.length - 1; i >= 0; i--) if (drop.has(items[i])) items.splice(i, 1);
     const ids = new Set([...all.map(sid), ...ext.map(sid)].filter(Boolean));
     const kidsOf = new Map();
