@@ -5,7 +5,7 @@
 // props: { spaces: [id…], title, icon, color }
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, Input, InputState, Popover } from "gpui-base";
+import { v_flex, h_flex, Input, InputState, Popover, TextareaState, Textarea } from "gpui-base";
 import { spaces, terminals, machines, run, exec, theme, appHome, props, openOverlay, closeOverlay, shared, readTextFile } from "herdr";
 import { PRIMARY, accountFor, parseProfiles, profilesFile } from "./claude-profiles.mjs";
 import { randomBytes } from "crypto";
@@ -122,8 +122,12 @@ export default class YggNew extends View {
     this.worktree = false;
     this.git = {}; // машина|папка → git-репозиторий ли: worktree заводится только в репозитории
     this.codexModels = [{ id: "", name: "По умолчанию" }];
-    this.input = InputState.new({ placeholder: "Опиши задачу для агента" });
-    this.input.on("submit", (_e, cx) => this.start(cx));
+    // Многострочное поле, как в чате: длинная задача (особенно надиктованная) уезжала в одну строку за край окна
+    // (пользователь, 08.12.2026). До 4 строк видно, дальше прокрутка; Enter — запустить, Shift+Enter — новая строка
+    // (привязка «YggNewPrompt > Input», как у поля чата composer.js).
+    this.input = TextareaState.new({ placeholder: "Опиши задачу для агента" });
+    this.input.set_auto_grow(1, 4);
+    try { cx.bind_keys?.([{ keystroke: "enter", action: "yggnew_go", context: "YggNewPrompt > Input" }]); } catch {}
     this.input.on("change", (_e, cx) => cx.notify());
     // Картинка из буфера (⌘V без текста) или перетащенный файл: уходят в первом сообщении вместе с текстом.
     this.input.on("paste_other", (_e, cx) => this.pasteImage(cx));
@@ -440,7 +444,8 @@ export default class YggNew extends View {
       .on_drop((e, cx) => this.dropFiles(e.paths ?? [], cx))
       .child(div().text_size(20).font_medium().child("Над чем поработаем?"))
       .child(v_flex().rounded(14).border_1().border_color(t.border).bg(t.background ?? t.chrome)
-        .child(div().px(12).pt(10).pb(4).child(Input.new(this.input).w_full()))
+        .child(div().id("prompt").px(6).pt(4).key_context("YggNewPrompt").on_action("yggnew_go", (_e, cx) => this.start(cx))
+          .child(Textarea.new(this.input).w_full().px(6).pt(6).pb(4).text_size(13).text_color(t.foreground).bg("#00000000")))
         .child(h_flex().px(6).pb(6).gap(2).items_center()
           .when(this.modes().length > 0, (el) => el.child(this.picker("mode", ico(mode.icon, mode.color), mode.name, `Как подтверждать действия ${AGENTS.find((a) => a.id === this.agent)?.name}?`,
             this.modes().map((m) => ({ key: m.key, icon: ico(m.icon, m.color), name: m.name, tip: m.tip, color: m.color })), mode.key,
