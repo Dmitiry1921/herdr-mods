@@ -201,8 +201,9 @@ export class Composer {
     const pre = this.value;
     const glue = (text) => (pre && text && !/\s$/.test(pre) ? `${pre} ${text}` : `${pre}${text}`);
     let shown = "";
-    const run = (this.dictRun = { then: null });
+    const run = (this.dictRun = { then: null, cancel: false, pre });
     const show = async (cx) => {
+      if (run.cancel) return;
       const text = await fs.readFile(`${base}.txt`, "utf8").catch(() => "");
       const lvl = await fs.readFile(`${base}.lvl`, "utf8").catch(() => "");
       if (!this.dictLive && (await fs.readFile(`${base}.live`, "utf8").catch(() => ""))) { this.dictLive = true; cx.notify(); }
@@ -217,10 +218,11 @@ export class Composer {
       await exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/dictate.mjs`, base], { timeout: 16 * 60000 }).catch(() => {});
       tick.cancel();
       await show(cx);
-      this.dictErr = await fs.readFile(`${base}.err`, "utf8").catch(() => null);
+      if (run.cancel) this.set(pre);
+      this.dictErr = run.cancel ? null : await fs.readFile(`${base}.err`, "utf8").catch(() => null);
       this.dict = null; this.levels = []; this.levelsRaw = "";
       cx.notify();
-      run.then?.(cx);
+      if (!run.cancel) run.then?.(cx);
     });
   }
 
@@ -231,6 +233,19 @@ export class Composer {
     this.dictRun.then = then;
     fs.writeFile(`${appHome()}/data/dictate/${this.dictId}.stop`, "1").catch(() => {});
     if (this.dict === "rec") this.dict = "busy";
+    return true;
+  }
+
+  // ygg: Esc во время записи или распознавания: запись останавливается, распознанное выбрасывается, поле — как до диктовки
+  // (и отправка, назначенная Enter во время записи, отменяется). Нет диктовки — false, Esc идёт дальше.
+  cancelDictation() {
+    if (!this.dict || !this.dictRun) return false;
+    this.dictRun.cancel = true;
+    this.dictRun.then = null;
+    const base = `${appHome()}/data/dictate/${this.dictId}`;
+    fs.writeFile(`${base}.cancel`, "1").then(() => fs.writeFile(`${base}.stop`, "1")).catch(() => {});
+    this.set(this.dictRun.pre);
+    this.dict = "busy";
     return true;
   }
 

@@ -1580,6 +1580,13 @@ export default class HerdrChat extends View {
 
   action(a, cx) {
     this.log(`action ${a}`);
+    // ygg: Esc во время диктовки — отменить запись и вернуть поле, как было до неё (пользователь, 08.12.2026: «начал
+    // долбить эскейп — диктовка не останавливается»). Раньше Esc шёл дальше и при работающем агенте прерывал его.
+    if (a === "herdrchat_escape" && this.composer.cancelDictation()) {
+      this.flash("Диктовка отменена", cx);
+      cx.notify();
+      return;
+    }
     const pk = this.picker;
     const m = this.composer.menu?.items?.length ? this.composer.menu : null;
     const dlg = this.store.state.dialog;

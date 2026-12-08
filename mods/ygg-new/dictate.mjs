@@ -4,7 +4,7 @@
 // с конца, как диктовка в Claude, а не переписывается целиком (раньше каждый проход брал запись с начала, и середина
 // текста менялась, пока говоришь: «4,89» терялось через минуту).
 // Звук на старте и на стопе — системные звуки macOS.
-// Файл <base>.stop — остановить: последний проход, <base>.done. Ошибка — <base>.err.
+// Файл <base>.stop — остановить: последний проход, <base>.done. Ошибка — <base>.err. <base>.cancel вместе со .stop — без прохода.
 // Общий для чата (overrides/chat/composer.js) и окна новой сессии (ygg-new).
 import fs from "node:fs";
 import os from "node:os";
@@ -36,7 +36,7 @@ try { words = [...new Set([...GLOSSARY, ...fs.readFileSync(`${base.slice(0, base
 // Пример фразы с терминами сильнее голого списка: whisper подражает стилю подсказки.
 // Без «Термины:» — на шуме whisper повторял это слово («Терминат, Терминат…», «Термина: Девчонкин, Казахстан»).
 const HINT = `В Herdr открыл чат Claude, в Yggdrasil задача из Jira, PR в Bitbucket. Ещё говорю про ${words.join(", ")}.`;
-for (const e of ["pcm", "txt", "stop", "done", "err", "lvl", "live"]) fs.rmSync(`${base}.${e}`, { force: true });
+for (const e of ["pcm", "txt", "stop", "cancel", "done", "err", "lvl", "live"]) fs.rmSync(`${base}.${e}`, { force: true });
 // Брошенные записи: процесс убили снаружи (Herdr перезагрузил мод, таймаут exec), а ffmpeg писал дальше — файлы
 // по 2–3 ГБ за сутки. Идущая запись дописывается каждую секунду, так что всё, что не менялось час, — мусор.
 {
@@ -320,6 +320,8 @@ while (!fs.existsSync(`${base}.stop`)) {
 }
 mic.kill("SIGINT");
 await Promise.race([micDone, sleep(2000)]);
+// <base>.cancel рядом со .stop — Esc в чате: распознанное не нужно, последний проход и запись в rec не делаем.
+if (fs.existsSync(`${base}.cancel`)) await end(null);
 try { await pass(true); } catch {}
 // Последние 20 записей с текстом whisper — в <dictate>/rec: сравнить модели на настоящем голосе (пользователь,
 // 08.12.2026: «ставь GigaAM»). Только локально; старше 20-й удаляются.
