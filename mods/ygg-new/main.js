@@ -86,6 +86,21 @@ const sshTarget = async (name) => {
   }
   return TARGETS[name] ?? name;
 };
+const PASTE_JXA = `ObjC.import("AppKit");
+function run(argv) {
+  const pb = $.NSPasteboard.generalPasteboard;
+  let data = pb.dataForType("public.png");
+  if (data.isNil()) {
+    const tiff = pb.dataForType("public.tiff");
+    if (tiff.isNil()) {
+      const url = pb.stringForType("public.file-url");
+      if (!url.isNil()) { const p = $.NSURL.URLWithString(url).path.js; if (/\\.(png|jpe?g|gif|webp|heic|heif|tiff?|bmp)$/i.test(p)) return "file:" + p; }
+      return "none";
+    }
+    data = $.NSBitmapImageRep.imageRepWithData(tiff).representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());
+  }
+  return data.writeToFileAtomically(argv[0], true) ? "ok" : "fail";
+}`;
 const PREF = () => `${appHome()}/data/ygg-new/last.json`;
 
 export default class YggNew extends View {
@@ -293,11 +308,17 @@ export default class YggNew extends View {
   // Копии картинок — в папке Herdr: image() показывает только файлы под ней, а исходник могут удалить до отправки.
   imageFile(ext) { return `${appHome()}/data/ygg-new/images/${Date.now().toString(36)}-${randomBytes(3).toString("hex")}.${ext}`; }
 
+  // Картинка из буфера — как в чате (overrides/chat/main.js PASTE_JXA): PNG, иначе TIFF → PNG, иначе скопированный файл
+  // картинки (Finder). Старый AppleScript «the clipboard as «class PNGf»» отвечал «нет картинки», когда она была
+  // (пользователь, 08.12.2026).
   pasteImage(cx) {
     cx.spawn(async (cx) => {
       const dst = this.imageFile("png");
-      const r = await exec("sh", ["-c", 'mkdir -p "$(dirname "$0")" && osascript -e "set f to open for access POSIX file \"$0\" with write permission" -e "set eof f to 0" -e "write (the clipboard as «class PNGf») to f" -e "close access f" 2>/dev/null || { rm -f "$0"; exit 1; }', dst], { timeout: 15000 }).catch(() => ({ code: 1 }));
-      if (r.code === 0) { this.images.push(dst); this.error = null; } else this.error = "В буфере нет картинки";
+      const r = await exec("sh", ["-c", 'mkdir -p "$(dirname "$1")" && exec osascript -l JavaScript -e "$0" "$1"', PASTE_JXA, dst], { timeout: 15000 }).catch(() => null);
+      const out = r?.stdout?.trim() ?? "";
+      if (out === "ok") { this.images.push(dst); this.error = null; }
+      else if (out.startsWith("file:")) { this.error = null; return this.dropFiles([out.slice(5)], cx); }
+      else this.error = out === "none" ? "В буфере нет картинки" : `Не вставилась картинка: ${(r?.stderr || out || "нет ответа").trim().slice(0, 80)}`;
       cx.notify();
     });
   }
