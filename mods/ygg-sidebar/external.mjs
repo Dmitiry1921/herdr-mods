@@ -227,8 +227,25 @@ const here = (desktop = desktopState(), extra = []) => {
   for (const f of [claude, dsh]) { try { items.push(...f()); } catch {} }
   const routes = accountRoutes();
   const chats = known(items, routes);
-  const retired = new Set(Object.values(routes).flatMap((r) => r?.retired ?? []));
-  return { items: items.filter((e) => !retired.has(e.file)), projects, gone, known: chats, routes, home: H,
+  // Сессия, которую чат увёл на другой аккаунт, из списка уходит. Сверка по id: у сессий основного аккаунта (из
+  // приложения Claude) нет file, по пути их не узнать — исходная висела «внешней», её открывали чатом и уводили на
+  // аккаунт ещё раз: вторая копия рядом с первой (пользователь, 08.12.2026, «Процесс код-ревью и тестирования»).
+  const retired = new Set(Object.values(routes).flatMap((r) => r?.retired ?? []).map((f) => path.basename(String(f), ".jsonl")));
+  // Копия наследует место исходной: родителя знает только приложение Claude и только про исходную, копия выпадала из
+  // вложения («Избранные блюда» под «Vita pull-requests review», пользователь, 08.12.2026). Родитель, сам уведённый на
+  // другой аккаунт, — это его копия.
+  const copyOf = new Map();
+  for (const r of Object.values(routes)) {
+    const copy = r?.session && path.basename(String(r.session), ".jsonl");
+    if (copy) for (const f of r.retired ?? []) copyOf.set(path.basename(String(f), ".jsonl"), copy);
+  }
+  const parentOf = new Map(items.filter((e) => e.parent).map((e) => [e.id, e.parent]));
+  for (const [orig, copy] of copyOf) if (parentOf.has(orig) && !parentOf.has(copy)) parentOf.set(copy, parentOf.get(orig));
+  for (const e of items) {
+    const p = e.parent ?? parentOf.get(e.id) ?? null;
+    e.parent = p && copyOf.has(p) ? copyOf.get(p) : p;
+  }
+  return { items: items.filter((e) => !retired.has(e.file ? path.basename(e.file, ".jsonl") : e.id)), projects, gone, known: chats, routes, home: H,
     roots: roots([...items.map((e) => e.cwd), ...projects.map((p) => p.folder), ...extra]) };
 };
 
