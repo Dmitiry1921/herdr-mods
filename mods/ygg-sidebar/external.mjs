@@ -125,6 +125,26 @@ function accountRoutes() {
   return routes;
 }
 
+// Название сессии Claude из её транскрипта: данное человеком (custom-title), иначе данное Claude (ai-title) — последняя
+// запись в хвосте файла, как у моста Yggdrasil (jira-claude-board src/bridge/agents/herdr/chats.ts lastTitle).
+function transcriptTitle(file, size) {
+  try {
+    const n = Math.min(size, 262144), fd = fs.openSync(file, "r");
+    let text;
+    try { const b = Buffer.alloc(n); fs.readSync(fd, b, 0, n, size - n); text = b.toString("utf8"); } finally { fs.closeSync(fd); }
+    const pick = (re) => [...text.matchAll(re)].at(-1)?.[1] ?? "";
+    const raw = pick(/"type":"custom-title","customTitle":"((?:[^"\\]|\\.)*)"/g) || pick(/"type":"ai-title","aiTitle":"((?:[^"\\]|\\.)*)"/g);
+    return raw ? JSON.parse(`"${raw}"`) : null;
+  } catch { return null; }
+}
+// Бриф продолжения от Yggdrasil («🗄 Yggdrasil · продолжение KEY. Работу по KEY вела сессия «KEY: суть» …») — не название:
+// из него — название прежней сессии, иначе ключ задачи (сессия Yggdrasil, 08.12.2026: все копии звались «🗄 Yggdrasil · продолжение…»).
+function briefTitle(first) {
+  const t = String(first ?? "");
+  if (!/^\S*\s*Yggdrasil · продолжение/.test(t)) return t;
+  return t.match(/вела сессия «([^»]+)»/)?.[1] ?? t.match(/\b[A-Z][A-Z0-9]+-\d+\b/)?.[0] ?? t;
+}
+
 function known(items, routes) {
   const dir = path.join(APP, "data/herdr-chat/chats");
   const profiles = path.join(APP, "data/ygg-settings/claude") + path.sep;
@@ -154,7 +174,7 @@ function known(items, routes) {
             return typeof c === "string" ? [c] : c?.filter((b) => b.type === "text").map((b) => b.text) ?? [];
           } catch { return []; }
         }).find(Boolean);
-        items.push({ kind: "claude", id, title: nice(null, first), cwd: s.cwd, file, at: st.mtimeMs, born: route?.born ?? st.birthtimeMs });
+        items.push({ kind: "claude", id, title: nice(transcriptTitle(file, st.size), briefTitle(first)), cwd: s.cwd, file, at: st.mtimeMs, born: route?.born ?? st.birthtimeMs });
       } catch {}
     }
   } catch {}

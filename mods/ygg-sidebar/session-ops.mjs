@@ -44,6 +44,30 @@ async function forkClaude() {
   const dest = path.join(dir, `${fresh}.jsonl`);
   // Herdr может передать этот путь Claude как новый session-id, если истории ещё нет.
   if (!file) return { ...missing, path: dest };
+  // Копия этой переписки уже есть там (та же первая запись) и не старее исходной — она, а не новая: «продолжить под
+  // аккаунтом» дважды плодил копии (RR-3236, RR-9571 по две в personal; сессия Yggdrasil, 08.12.2026). Исходная
+  // продолжилась после копии — копия отстала, нужна новая.
+  const firstUuid = (f) => {
+    try {
+      const fd = fs.openSync(f, "r");
+      try { const b = Buffer.alloc(16384); const t = b.subarray(0, fs.readSync(fd, b, 0, b.length, 0)).toString("utf8");
+        for (const line of t.split("\n")) { try { const u = JSON.parse(line).uuid; if (u) return u; } catch {} } } finally { fs.closeSync(fd); }
+    } catch {}
+    return null;
+  };
+  const mine = firstUuid(file), srcAt = fs.statSync(file).mtimeMs;
+  if (mine) {
+    let best = null;
+    for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+      if (!f.endsWith(".jsonl")) continue;
+      const p = path.join(dir, f);
+      if (p === path.resolve(file)) continue;
+      let st; try { st = fs.statSync(p); } catch { continue; }
+      if (st.mtimeMs < srcAt || firstUuid(p) !== mine) continue;
+      if (!best || st.mtimeMs > best.at) best = { path: p, at: st.mtimeMs, born: st.birthtimeMs };
+    }
+    if (best) return { ok: true, path: best.path, born: best.born, reused: true };
+  }
   const empty = { ok: false, code: "empty", error: "В сессии ещё нет сохранённой истории", path: dest };
   const { size, birthtimeMs: born } = fs.statSync(file);
   if (!size) return empty;
