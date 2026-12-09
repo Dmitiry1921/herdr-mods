@@ -2488,6 +2488,18 @@ export default class HerdrChat extends View {
     return this.store.loaded && !this.store.hasOlder && !this.store.items.some((it) => it.kind !== "notice") && !this.store.working();
   }
 
+  // ygg: последняя команда идущего хода. Свёрнутая группа держит её строку и между командами: иначе строка пропадала
+  // и появлялась на каждой команде, блок скакал по высоте (пользователь, 09.12.2026).
+  lastTool() {
+    if (this.store.state.phase !== "working") return null;
+    const items = this.store.items;
+    for (let i = items.length - 1; i >= 0 && i >= items.length - 40; i--) {
+      if (items[i].kind === "tool") return items[i].id;
+      if (items[i].kind === "user") break;
+    }
+    return null;
+  }
+
   // What the activity line says while Pi works or waits.
   activity() {
     const s = this.store.state;
@@ -2534,7 +2546,7 @@ export default class HerdrChat extends View {
     return {
       t, mono: monoFont(), expanded: this.expanded, full: this.full, cwd: this.cwd, colW: this.colW(), now: Date.now(),
       linkBase: () => this.linkBase(),
-      codeBg: t.background, line: alpha(t.border, 0.7), hover: this.hover, activity: this.activity(),
+      codeBg: t.background, line: alpha(t.border, 0.7), hover: this.hover, activity: this.activity(), lastTool: this.lastTool(),
       codeView: (key) => this.codeViews.get(key)?.entity ?? null,
       toggle: (id, cx) => this.toggle(id, cx), more: (id, cx) => this.more(id, cx),
       copy: (id, text, cx) => this.copy(id, text, cx), copied: (id) => this.copiedAt.has(id), quote: (text, cx) => this.quote(text, cx),

@@ -332,7 +332,7 @@ export function tool(it, c) {
       .child(div().text_color(t.ansi2).child(`+${added ?? 0}`)).child(div().text_color(t.ansi1).child(`−${removed ?? 0}`))))
     .when(d.type === "bash" && d.exitCode != null && d.exitCode !== 0, (e) => e.child(chip(`exit ${d.exitCode}`, t.ansi1, t)))
     .when(it.durationMs != null && it.durationMs >= 1000, (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(it.durationMs))))
-    .when(it.status !== "done", (e) => e.child(statusIcon(it.status, t, 12)));
+    .when(it.status === "error" || it.status === "declined", (e) => e.child(statusIcon(it.status, t, 12)));
   let body = null;
   if (open) body = toolBody(it, d, c);
   else if (it.status === "running" && it.output) {
@@ -387,16 +387,18 @@ function group(r, c) {
   const t = c.t;
   const s = groupSummary(r.items);
   const open = c.groupOpen(r.id) ?? defaultOpen(r);
-  const members = groupCards(r, open, c.children);
-  // ygg: заголовок группы как в Codex: «Ran 6 commands ›» тихим текстом, стрелка после; значок только у работающей,
-  // упавшей или отклонённой группы.
+  let members = groupCards(r, open, c.children);
+  if (!open && !members.length && c.lastTool) members = r.items.filter((x) => x.id === c.lastTool); // main.js lastTool
+  // ygg: заголовок группы как в Codex: «Ran 6 commands ›» тихим текстом, стрелка после; значок только у упавшей или
+  // отклонённой группы. Идущую работу показывает одна строка внизу («Running Bash · 3s»): три крутилки на одну команду —
+  // у группы, у команды и внизу — были лишними (пользователь, 09.12.2026).
   const head = h_flex().id(`grp-${r.id}`).h(28).px(6).gap(6).items_center().self_start().rounded(6).cursor_pointer()
     .text_size(12.5).text_color(t.dim).hover((x) => x.bg(t.hover).text_color(t.muted))
     .on_click((_e, cx) => c.toggle(r.id, cx))
     .child(div().flex_none().max_w_full().truncate().child(s.text))
     .when(s.ms != null && s.ms >= 1000 && !s.running, (e) => e.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration(s.ms))))
     .child(icon(open ? "chevron-down" : "chevron-right", 12).text_color(t.dim))
-    .when(s.failed || s.declined || s.running, (e) => e.child(statusIcon(s.failed ? "error" : s.declined ? "declined" : "running", t, 12)));
+    .when(s.failed || s.declined, (e) => e.child(statusIcon(s.failed ? "error" : "declined", t, 12)));
   // Opening and closing animate the cards' height (main.js `groupAnim`):
   // an explicit height that changes once, with a native transition.
   const anim = c.groupAnim(r.id);
