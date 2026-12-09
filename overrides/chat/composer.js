@@ -378,7 +378,8 @@ export class Composer {
   // The composer card (visual-v2.md §1): the text, image chips, then the
   // footer row `c.footer` (model, thinking, context; statuses, ⋯) and the
   // send / stop button. `c` is the view's render context (cards.js).
-  // ygg: вложения над полем ввода и над плашкой задачи/PR (main.js кладёт их выше неё; пользователь, 09.12.2026).
+  // ygg: вложения над полем ввода и над плашкой задачи/PR (main.js кладёт их выше неё; пользователь, 09.12.2026),
+  // слева: справа они выглядели уже отправленными (пользователь, 10.12.2026).
   attachments(t, c) {
     // ygg: вложения над полем ввода, как они будут в сообщении (cards.js images): квадраты 78 px в рамке, × в углу;
     // клик — открыть (пользователь, 09.12.2026: «как прикреплённые… чтобы я мог открепить, удалить»).
@@ -395,7 +396,7 @@ export class Composer {
       }
       return div().relative().flex_none().child(fileChip(`chip-${i}`, ch.label, t).bg(t.raised)).child(x);
     });
-    return chips.length ? h_flex().id("composer-chips").w_full().justify_end().pt(6).pr(6).gap(10).flex_wrap().children(chips) : null;
+    return chips.length ? h_flex().id("composer-chips").w_full().justify_start().pt(6).pl(6).pr(6).gap(10).flex_wrap().children(chips) : null;
   }
 
   view(t, c) {
