@@ -164,6 +164,8 @@ function user(it, c) {
   const app = unwrapApp(env.from ? env.text : it.text);
   const text = app.text;
   if (from) return report(it, from, text, c); // an `hc send` report (external, or queued first)
+  const hb = handback(it.text);
+  if (hb) return report(it, "subagent", hb, c);
   const tags = [];
   if (from) tags.push(h_flex().gap(4).items_center().child(icon("message", 11)).child(`from ${from}`));
   else if (it.source === "external") tags.push(div().child("from outside"));
@@ -214,6 +216,15 @@ function skillPill(it, c) {
     .when(Boolean(s.body), (e) => e.cursor_pointer().hover((x) => x.bg(alpha(t.accent, 0.22))).on_click((_e, cx) => c.toggle(`skill:${it.id}`, cx)))
     .child(icon("book", 12)).child(s.name)
     .when(Boolean(s.body), (e) => e.child(icon(open ? "chevron-up" : "chevron-down", 10)));
+}
+
+// ygg: отчёт субагента Claude Code (SubagentHandback) приходит сообщением «from an extension»: служебная рамка
+// «[Subagent hand-back] … The report follows:», строки отчёта с отступом в 2 пробела, после </agent-message> — пояснение
+// для модели. Показываем только сам отчёт карточкой, как `hc send` (пользователь, 09.12.2026: «уродски смотрятся»).
+const HANDBACK = /<agent-message from="[^"]*">\s*\[Subagent hand-back\][\s\S]*?The report follows:[ \t]*\n?([\s\S]*?)(?:\n?<\/agent-message>[\s\S]*)?$/;
+export function handback(text) {
+  const m = HANDBACK.exec(text ?? "");
+  return m ? m[1].split("\n").map((l) => l.replace(/^  /, "")).join("\n").trim() || null : null;
 }
 
 // A message another agent sent with `hc send` (a subagent's report, `<hc from=…>`):
