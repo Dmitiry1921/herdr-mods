@@ -133,6 +133,8 @@ const find = (n, id) => { if (!n || typeof n !== "object") return null; if (n.id
 // Свёрнутая панель у Herdr — это узкая ширина (как в workspace-chrome), не флаг.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 const RAIL = 52;
+/** Сессия, открытая сейчас: активная вкладка активного пространства. */
+const current = (x) => Boolean(!x.ext && x.tab?.active && x.s?.active);
 const unfold = () => { setShared("sidebar.collapsed", false); run("layout.resize", { id: "sidebar", px: shared("sidebar.width") ?? 268 }); };
 
 export default class YggSidebar extends View {
@@ -1085,9 +1087,10 @@ export default class YggSidebar extends View {
   }
 
   // Проект — одно или несколько пространств с одним видимым именем (Vita на Mac и Vita на codex1).
-  project(key, title, ss, conf, group, tabTerms, ps, kids, t) {
+  // only: проект в свёрнутой группе — виден лишь ради открытой сейчас сессии, и только она.
+  project(key, title, ss, conf, group, tabTerms, ps, kids, t, only = false) {
     const s = ss.find((x) => !x.machine) ?? ss[0];
-    const folded = !this.popup && this.folded.has(key);
+    const folded = only || (!this.popup && this.folded.has(key));
     const all = ss.flatMap((u) => u.items).filter((i) => !this.pins.has(`s:${i.tab.id}`));
     // Свой порядок, если его задали перетаскиванием; иначе в порядке появления вкладок.
     const items = byOrder(all, this.sorder[key] ?? [], (i) => i.tab.id);
@@ -1192,7 +1195,10 @@ export default class YggSidebar extends View {
       .text_size(12).text_color(t.dim).bg(t.hover).cursor_pointer().hover((st) => st.text_color(t.foreground))
       .on_click((_e, cx) => { open ? this.more.delete(key) : this.more.add(key); save("ygg.more", [...this.more]); cx.notify(); })
       .child(open ? "Свернуть" : "Показать больше")] : [];
-    const body = folded || !every.length ? [] : [v_flex().relative().ml(13).pl(STUB)
+    // Свёрнутый проект всё равно показывает открытую сейчас сессию: её не надо искать по панели (пользователь, 09.12.2026).
+    const here = folded ? items.find(current) : null;
+    const body = here ? [v_flex().relative().ml(13).pl(STUB).child(this.sessionNode(here.s, here.tab, here.info, true, t))]
+      : folded || !every.length ? [] : [v_flex().relative().ml(13).pl(STUB)
       .children(shown.map((x, i) => (x.ext ? this.extNode(x.s, x.ext, i === shown.length - 1, t) : this.sessionNode(x.s, x.tab, x.info, i === shown.length - 1, t)).children(nest(x)))), ...more];
     return v_flex().child(head).children(body);
   }
@@ -1435,7 +1441,9 @@ export default class YggSidebar extends View {
           .children(starredExt.map(({ s, ext }) => this.extNode(s, ext, true, t))))
         .children(sections.flatMap(({ g, list }) => [
           header(g, list),
-          ...(this.groupsFolded().has(g) ? [] : list).map(({ s, ss, title, conf, group }) => this.project(s.name, title, ss, conf, group, tabTerms, ps, kids, t)),
+          // Свёрнутая группа оставляет проект с открытой сейчас сессией, а в нём — только её.
+          ...(this.groupsFolded().has(g) ? list.filter((r) => r.ss.some((u) => u.items.some(current))) : list)
+            .map(({ s, ss, title, conf, group }) => this.project(s.name, title, ss, conf, group, tabTerms, ps, kids, t, this.groupsFolded().has(g))),
         ])), true));
   }
 }
