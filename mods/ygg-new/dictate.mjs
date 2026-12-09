@@ -28,7 +28,12 @@ const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms)
 // или через запятую в ~/.config/herdr-app/data/dictate/glossary.txt.
 const GLOSSARY = ["Claude", "Claude Code", "Codex", "Herdr", "Whisper", "Yggdrasil", "Jira", "Confluence", "Bitbucket", "GitHub",
   "Jenkins", "PR", "worktree", "commit", "push", "merge", "sandbox", "staging", "prod", "TypeScript", "Node"];
-const put = (ext, s) => { fs.writeFileSync(`${base}.${ext}.tmp`, s); fs.renameSync(`${base}.${ext}.tmp`, `${base}.${ext}`); };
+// Когда текст менялся в последний раз: 3 минуты без новых слов — запись кончается сама (брошенное окно, забытая кнопка).
+let heardAt = Date.now(), heardTxt = "";
+const put = (ext, s) => {
+  if (ext === "txt" && s !== heardTxt) { heardTxt = s; heardAt = Date.now(); }
+  fs.writeFileSync(`${base}.${ext}.tmp`, s); fs.renameSync(`${base}.${ext}.tmp`, `${base}.${ext}`);
+};
 // Файлы — под ~/.config/herdr-app/data/dictate: моды Herdr читают только в домашней папке и пишут только туда.
 fs.mkdirSync(base.slice(0, base.lastIndexOf("/")), { recursive: true });
 let words = GLOSSARY;
@@ -36,7 +41,7 @@ try { words = [...new Set([...GLOSSARY, ...fs.readFileSync(`${base.slice(0, base
 // Пример фразы с терминами сильнее голого списка: whisper подражает стилю подсказки.
 // Без «Термины:» — на шуме whisper повторял это слово («Терминат, Терминат…», «Термина: Девчонкин, Казахстан»).
 const HINT = `В Herdr открыл чат Claude, в Yggdrasil задача из Jira, PR в Bitbucket. Ещё говорю про ${words.join(", ")}.`;
-for (const e of ["pcm", "txt", "stop", "cancel", "done", "err", "lvl", "live"]) fs.rmSync(`${base}.${e}`, { force: true });
+for (const e of ["pcm", "txt", "stop", "cancel", "done", "err", "lvl", "live", "beat"]) fs.rmSync(`${base}.${e}`, { force: true });
 // Брошенные записи: процесс убили снаружи (Herdr перезагрузил мод, таймаут exec), а ffmpeg писал дальше — файлы
 // по 2–3 ГБ за сутки. Идущая запись дописывается каждую секунду, так что всё, что не менялось час, — мусор.
 {
@@ -316,7 +321,12 @@ async function pass(final) {
   if (final) { done = join(done, settle(await hear(pcm.subarray(from), true))); put("txt", done); return; }
   put("txt", join(done, agree(await hear(pcm.subarray(from)))));
 }
+// Окно, которое диктует, раз в секунду трогает <base>.beat (composer.js, quotebar.js, ygg-new): окно закрыли, а запись
+// шла до 15 минут и распознавалась (09.12.2026: «микрофон постоянно записывается»). Нет сердцебиения 5 с — отмена.
+const orphaned = () => { try { return Date.now() - fs.statSync(`${base}.beat`).mtimeMs > 5000; } catch { return false; } };
 while (!fs.existsSync(`${base}.stop`)) {
+  if (orphaned()) { put("cancel", "1"); break; }
+  if (Date.now() - heardAt > 180000) break; // тишина 3 минуты: последний проход и конец
   if (mic.exitCode !== null) { if (!last) await end(micErr.trim() ? "Нет записи: разреши Herdr микрофон в настройках macOS" : "Запись оборвалась"); break; }
   let size = 0;
   try { size = fs.statSync(`${base}.pcm`).size; } catch {}

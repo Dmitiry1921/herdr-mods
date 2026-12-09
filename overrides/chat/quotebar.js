@@ -101,8 +101,10 @@ export class QuoteBar {
     this.dict = "rec"; this.live = false;
     cx.notify();
     const tick = cx.timer.every(100, (cx) => { cx.spawn(show); });
+    const base = this.base, beat = cx.timer.every(1000, () => { fs.writeFile(`${base}.beat`, "").catch(() => {}); }); // dictate.mjs: окно живо
     cx.spawn(async (cx) => {
       await exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/dictate.mjs`, this.base], { timeout: 16 * 60000 }).catch(() => {});
+      beat.cancel();
       tick.cancel();
       await show(cx);
       this.dict = null;

@@ -299,20 +299,27 @@ export default class YggNew extends View {
     this.dict = "rec"; this.dictErr = null; this.dictLive = false;
     cx.notify();
     const tick = cx.timer.every(100, (cx) => { cx.spawn(show); });
+    const beat = cx.timer.every(1000, () => { fs.writeFile(`${base}.beat`, "").catch(() => {}); }); // dictate.mjs: окно живо
     cx.spawn(async (cx) => {
       await exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/dictate.mjs`, base], { timeout: 16 * 60000 }).catch(() => {});
+      beat.cancel();
       tick.cancel();
       await show(cx);
       this.dictErr = await fs.readFile(`${base}.err`, "utf8").catch(() => null);
       this.dict = null;
       this.input.focus();
       cx.notify();
+      if (this.afterDict) { this.afterDict = false; this.start(cx); }
     });
   }
 
   // Контекст клика или Enter живёт до первого await: работа идёт в cx.spawn, иначе notify после await падает
   // и окно молча висит в «запускаю» без текста ошибки.
-  start(cx) { cx.spawn((cx) => this.launch(cx)); }
+  // Запуск во время диктовки: сначала дораспознать хвост, потом запуск (иначе окно закрывалось, а запись шла дальше).
+  start(cx) {
+    if (this.dict) { this.afterDict = true; if (this.dict === "rec") this.dictate(cx); return; }
+    cx.spawn((cx) => this.launch(cx));
+  }
 
   // Копии картинок — в папке Herdr: image() показывает только файлы под ней, а исходник могут удалить до отправки.
   imageFile(ext) { return `${appHome()}/data/ygg-new/images/${Date.now().toString(36)}-${randomBytes(3).toString("hex")}.${ext}`; }

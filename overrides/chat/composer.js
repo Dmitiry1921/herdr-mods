@@ -237,9 +237,10 @@ export class Composer {
     cx.notify();
     const RUN = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); exec "${n:-node}" "$0" "$@"';
     const tick = cx.timer.every(100, (cx) => { cx.spawn(show); });
+    const beat = cx.timer.every(1000, () => { fs.writeFile(`${base}.beat`, "").catch(() => {}); }); // dictate.mjs: поле живо
     cx.spawn(async (cx) => {
       await exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/dictate.mjs`, base], { timeout: 16 * 60000 }).catch(() => {});
-      tick.cancel();
+      tick.cancel(); beat.cancel();
       await show(cx);
       if (run.cancel) this.set(pre);
       this.dictErr = run.cancel ? null : await fs.readFile(`${base}.err`, "utf8").catch(() => null);
