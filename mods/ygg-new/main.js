@@ -453,7 +453,9 @@ export default class YggNew extends View {
       .child(image(path.startsWith(home) ? path.slice(home.length) : path).size(28))
       .child(div().absolute().top(0).right(0).size(11).rounded_bl(4).bg(t.background ?? "#111").text_size(9).text_color(t.muted)
         .flex().items_center().justify_center().child("✕")));
-    return v_flex().size_full().bg(t.popover ?? t.chrome).p(18).gap(12).text_size(13).text_color(t.foreground)
+    // Окно без рамки Herdr (frame: "none" у всех, кто его открывает): карточка по содержимому, ниже — прозрачно.
+    // Высота окна (430) — запас под рост поля до 12 строк; с рамкой Herdr она была пустой серой (пользователь, 09.12.2026).
+    return div().size_full().child(v_flex().w_full().bg(t.popover ?? t.chrome).rounded(12).border_1().border_color(t.border).shadow_lg().p(18).gap(12).text_size(13).text_color(t.foreground)
       .on_drop((e, cx) => this.dropFiles(e.paths ?? [], cx))
       .child(div().text_size(20).font_medium().child("Над чем поработаем?"))
       .child(v_flex().rounded(14).border_1().border_color(t.border).bg(t.background ?? t.chrome)
@@ -503,6 +505,6 @@ export default class YggNew extends View {
           : this.chip("worktree", svg(`${ICONS}/${this.worktree ? "branch" : "folder"}.svg`).size(14).text_color(this.worktree ? BLUE : t.muted), this.worktree ? "Новый worktree" : "Папка проекта",
           this.worktree ? "Сессия в своём worktree с новой веткой. Клик — работать в папке проекта" : "Сессия в папке проекта. Клик — завести отдельный worktree", () => { this.worktree = !this.worktree; }, t, this.worktree))
         .child(div().flex_1())
-        .when(Boolean(this.error), (el) => el.child(div().max_w(260).truncate().text_color(RED).tooltip(this.error).child(this.error))));
+        .when(Boolean(this.error), (el) => el.child(div().max_w(260).truncate().text_color(RED).tooltip(this.error).child(this.error)))));
   }
 }

@@ -84,7 +84,7 @@ export default class Pane extends View {
       .child(svg(ic).size(14).flex_none().text_color(t.muted)).child(div().flex_1().child(text));
     return v_flex().size_full().bg(t.popover ?? t.chrome).p(6).text_size(13).text_color(t.foreground)
       .child(item("new-chat", "mods/ygg-sidebar/icons/chat.svg", "Новый чат", "Окно новой сессии, чат откроется рядом. Клик — начать",
-        () => openOverlay({ mod: "ygg-new", kind: "dialog", width: 720, height: 430, props: { split: { direction, pane } } })))
+        () => openOverlay({ mod: "ygg-new", kind: "dialog", frame: "none", width: 720, height: 430, props: { split: { direction, pane } } })))
       .child(item("terminal", "mods/ygg-sidebar/icons/terminal.svg", "Терминал", "Клик — открыть терминал рядом", () => run("pane.split", { direction, pane })))
       .child(div().h(1).my(4).bg(t.border))
       .child(div().px(8).text_size(11.5).text_color(t.dim).child("Сессию: правый клик в панели › Открыть справа"));
@@ -101,7 +101,7 @@ export default class Pane extends View {
       .child(svg(ic).size(14));
     return [
       btn("new", "Новая сессия. Клик — выбрать агента, модель и где запускать", "mods/ygg-new/icons/plus.svg", false,
-        () => openOverlay({ mod: "ygg-new", kind: "dialog", width: 720, height: 430, props: { spaces: space ? [space.id] : [] } })),
+        () => openOverlay({ mod: "ygg-new", kind: "dialog", frame: "none", width: 720, height: 430, props: { spaces: space ? [space.id] : [] } })),
       ...enabled.filter((id) => PANEL_ICONS[id]).map((id) => {
         const on = Boolean(panel && !panel.hidden && body?.active === id);
         return btn(`panel-${id}`, `${PANEL_TIPS[id]}. Клик — ${on ? "скрыть панель" : "показать справа"}`, PANEL_ICONS[id], on, () => {

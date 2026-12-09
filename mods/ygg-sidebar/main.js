@@ -876,7 +876,7 @@ export default class YggSidebar extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_up("left", (_e, cx) => {
         cx.stop_propagation(); this.drag = null;
-        openOverlay({ mod: "ygg-new", kind: "dialog", width: 720, height: 430, props: { spaces: ss.filter((x) => !x.absent).map((x) => x.id),
+        openOverlay({ mod: "ygg-new", kind: "dialog", frame: "none", width: 720, height: 430, props: { spaces: ss.filter((x) => !x.absent).map((x) => x.id),
           projects: ss.map((x) => ({ id: x.id ?? null, name: x.name, folder: x.folder, machine: x.machine ?? null, absent: Boolean(x.absent) })), title, icon: conf.icon, color: conf.color } });
       })
       .child(svg(`${ICONS}/plus.svg`).size(13).text_color(t.muted));
