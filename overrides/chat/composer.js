@@ -378,7 +378,8 @@ export class Composer {
   // The composer card (visual-v2.md §1): the text, image chips, then the
   // footer row `c.footer` (model, thinking, context; statuses, ⋯) and the
   // send / stop button. `c` is the view's render context (cards.js).
-  view(t, c) {
+  // ygg: вложения над полем ввода и над плашкой задачи/PR (main.js кладёт их выше неё; пользователь, 09.12.2026).
+  attachments(t, c) {
     // ygg: вложения над полем ввода, как они будут в сообщении (cards.js images): квадраты 78 px в рамке, × в углу;
     // клик — открыть (пользователь, 09.12.2026: «как прикреплённые… чтобы я мог открепить, удалить»).
     const chips = this.chips.map((ch, i) => {
@@ -394,6 +395,10 @@ export class Composer {
       }
       return div().relative().flex_none().child(fileChip(`chip-${i}`, ch.label, t).bg(t.raised)).child(x);
     });
+    return chips.length ? h_flex().id("composer-chips").w_full().justify_end().pt(6).pr(6).gap(10).flex_wrap().children(chips) : null;
+  }
+
+  view(t, c) {
     let wrap = div().id("composer-box").w_full().min_w(0).key_context(this.context());
     for (const a of ACTIONS) wrap = wrap.on_action(a, (_e, cx) => c.action(a, cx));
     if (this.dict && this.holdH) wrap = wrap.min_h(this.holdH);
@@ -442,8 +447,7 @@ export class Composer {
       .child(h_flex().h(34).pl(14).pr(10).gap(4).items_center().border_t(1).border_color(alpha(t.foreground, 0.05))
         .when(rec || busy, (e) => e.child(this.wave(t)).child(div().flex_1()))
         .when(!(rec || busy), (e) => e.child(h_flex().flex_1().min_w(0).gap(2).items_center().overflow_hidden().child(c.footer ?? div()))));
-    if (!chips.length) return card;
-    return v_flex().w_full().gap(10).child(h_flex().id("composer-chips").w_full().justify_end().pt(6).pr(6).gap(10).flex_wrap().children(chips)).child(card);
+    return card;
   }
 }
 
