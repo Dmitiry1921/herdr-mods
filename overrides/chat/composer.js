@@ -75,9 +75,6 @@ export const skillToken = (s) => ({ id: `skill:${s.command}`, text: `/${s.comman
 const SESSION_LINK = /\[([^\]\n]+)\]\(herdr:\/\/session\/[\w-]+\/[\w-]+\)/g;
 const sessionToken = (text, title) => ({ id: `session:${text}`, text, label: `@${title}` });
 
-// An image chip's thumbnail: a fixed box, so the composer keeps its height while the image loads.
-const THUMB = { w: 64, h: 48 };
-const CARD = { w: 138, h: 92 }; // превью вложения в поле ввода (ygg)
 
 export class Composer {
   // `skills()`: the chat's skill commands, [{command, name}] (main.js).
@@ -234,9 +231,9 @@ export class Composer {
       if (text !== shown) { shown = text; this.set(glue(text)); cx.notify(); }
     };
     this.dict = "rec"; this.dictErr = null; this.dictLive = false;
-    // Пока диктуешь, поле одной высоты: распознавание переписывает хвост, строк то больше, то меньше, и поле с лентой
-    // дёргались на каждую (пользователь, 09.12.2026). Выросло один раз — и стоит; после записи снова по тексту.
-    this.ta.set_auto_grow(10, 10);
+    // Пока диктуешь, поле только растёт (view: holdH): распознавание переписывает хвост, строк то больше, то меньше,
+    // и поле с лентой дёргались (пользователь, 09.12.2026). Растёт, когда текст не влез; после записи — снова по тексту.
+    this.holdH = 0;
     cx.notify();
     const RUN = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); exec "${n:-node}" "$0" "$@"';
     const tick = cx.timer.every(100, (cx) => { cx.spawn(show); });
@@ -244,7 +241,7 @@ export class Composer {
     cx.spawn(async (cx) => {
       await exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/dictate.mjs`, base], { timeout: 16 * 60000 }).catch(() => {});
       tick.cancel(); beat.cancel();
-      this.ta.set_auto_grow(1, 10);
+      this.holdH = 0;
       await show(cx);
       if (run.cancel) this.set(pre);
       this.dictErr = run.cancel ? null : await fs.readFile(`${base}.err`, "utf8").catch(() => null);
@@ -382,25 +379,25 @@ export class Composer {
   // footer row `c.footer` (model, thinking, context; statuses, ⋯) and the
   // send / stop button. `c` is the view's render context (cards.js).
   view(t, c) {
+    // ygg: вложения над полем ввода, как они будут в сообщении (cards.js images): квадраты 78 px в рамке, × в углу;
+    // клик — открыть (пользователь, 09.12.2026: «как прикреплённые… чтобы я мог открепить, удалить»).
     const chips = this.chips.map((ch, i) => {
-      const x = div().id(`chip-x-${i}`).cursor_pointer().rounded(4).hover((s) => s.text_color(t.foreground).bg(t.hover))
+      const x = div().id(`chip-x-${i}`).cursor_pointer().absolute().top(-6).right(-6).size(20).flex().items_center().justify_center()
+        .rounded_full().bg(t.foreground).text_color(t.background).tooltip("Открепить. Клик — убрать")
         .on_click((_e, cx) => { cx.stop_propagation(); this.removeChip(i); cx.notify(); }).child(icon("x", 11));
-      // ygg: карточка как в Codex: превью целиком (вписано в рамку), под ним значок и имя, × в углу.
-      const rel = ch.pending ? null : homeRel(ch.path, appHome());
-      if (ch.pending || rel) {
-        const k = ch.size ? Math.min(CARD.w / ch.size.w, CARD.h / ch.size.h) : 1;
-        const pic = rel ? image(rel).rounded(6).w(ch.size ? Math.round(ch.size.w * k) : CARD.w).h(ch.size ? Math.round(ch.size.h * k) : CARD.h) : spinner(14, t.muted);
-        return div().relative().flex_none().child(v_flex().id(`chip-${i}`).w(CARD.w + 12).rounded(12).border_1().border_color(t.border).bg(t.background)
-          .tooltip(ch.label).cursor_pointer().on_click((_e, cx) => rel && c.enlarge?.(ch.path, ch.size, cx))
-          .child(h_flex().h(CARD.h + 12).items_center().justify_center().child(pic))
-          .child(h_flex().h(28).px(8).gap(6).items_center().border_t_1().border_color(t.border)
-            .child(div().text_color(t.muted).child(icon("image", 12))).child(div().min_w(0).truncate().text_size(12).text_color(t.foreground).child(ch.label))))
-          .child(x.absolute().top(-6).right(-6).size(20).flex().items_center().justify_center().rounded_full().bg(t.foreground).text_color(t.background));
+      const rel = ch.pending ? null : c.thumb?.(ch.path);
+      if (ch.pending || homeRel(ch.path, appHome())) {
+        return div().relative().flex_none().child(h_flex().id(`chip-${i}`).size(80).p(1).rounded(11).bg(t.border).items_center().justify_center()
+          .tooltip(ch.label).cursor_pointer().on_click((_e, cx) => !ch.pending && c.enlarge?.(ch.path, ch.size, cx))
+          .child(rel ? image(rel).rounded(10).size(78) : div().size(78).rounded(10).bg(t.raised ?? t.hover).flex().items_center().justify_center().child(spinner(14, t.muted))))
+          .child(x);
       }
-      return fileChip(`chip-${i}`, ch.label, t).pr(6).bg(t.raised).child(x);
+      return div().relative().flex_none().child(fileChip(`chip-${i}`, ch.label, t).bg(t.raised)).child(x);
     });
     let wrap = div().id("composer-box").w_full().min_w(0).key_context(this.context());
     for (const a of ACTIONS) wrap = wrap.on_action(a, (_e, cx) => c.action(a, cx));
+    if (this.dict && this.holdH) wrap = wrap.min_h(this.holdH);
+    wrap = wrap.on_size_change((sz, cx) => { if (this.dict && sz.height > this.holdH + 0.5) { this.holdH = sz.height; cx.notify(); } });
     wrap = wrap.child(Textarea.new(this.ta).w_full().px(6).pt(10).pb(8).text_size(14.5).text_color(t.foreground).bg(alpha(t.background, 0))
       .token((tok, _cx) => skillPillEl(tok, t)));
     const working = c.working;
@@ -434,10 +431,9 @@ export class Composer {
       .tooltip(warm ? "Включаю микрофон: говори после звука" : rec ? "Идёт запись. Клик — остановить (Enter — дораспознать и отправить)" : busy ? "Распознаю речь" : this.dictErr ?? "Надиктовать. Клик — начать запись")
       .on_click((_e, cx) => this.dictate(cx))
       .child(busy || warm ? spinner(14, warm ? t.accent : t.muted) : rec ? icon("square", 11) : icon("mic", 17));
-    return v_flex().w_full().rounded(18).border_1().bg(t.input)
+    const card = v_flex().w_full().rounded(18).border_1().bg(t.input)
       .border_color(alpha(t.foreground, this.focused ? 0.16 : 0.07))
       .when(quotes.length > 0, (e) => e.child(v_flex().px(10).pt(10).gap(6).children(quotes)))
-      .when(chips.length > 0, (e) => e.child(h_flex().px(14).pt(12).gap(8).flex_wrap().children(chips)))
       .child(h_flex().w_full().pl(8).pr(8).py(6).gap(4).items_end()
         .child(h_flex().h(36).items_center().child(plus))
         .child(wrap.flex_1())
@@ -446,6 +442,8 @@ export class Composer {
       .child(h_flex().h(34).pl(14).pr(10).gap(4).items_center().border_t(1).border_color(alpha(t.foreground, 0.05))
         .when(rec || busy, (e) => e.child(this.wave(t)).child(div().flex_1()))
         .when(!(rec || busy), (e) => e.child(h_flex().flex_1().min_w(0).gap(2).items_center().overflow_hidden().child(c.footer ?? div()))));
+    if (!chips.length) return card;
+    return v_flex().w_full().gap(10).child(h_flex().id("composer-chips").w_full().justify_end().pt(6).pr(6).gap(10).flex_wrap().children(chips)).child(card);
   }
 }
 

@@ -129,9 +129,9 @@ export default class YggNew extends View {
     // (пользователь, 08.12.2026). До 4 строк видно, дальше прокрутка; Enter — запустить, Shift+Enter — новая строка
     // (привязка «YggNewPrompt > Input», как у поля чата composer.js).
     this.input = TextareaState.new({ placeholder: "Опиши задачу для агента" });
-    // Окно Herdr после открытия не растёт (у overlay нет resize): поле сразу на всё окно, длинное прокручивается,
-    // диктовка ведёт курсор в конец — последние слова видны (пользователь, 09.12.2026).
-    this.input.set_auto_grow(12, 12);
+    // Поле растёт по тексту с 3 строк до 12 (окно рассчитано под 12: у overlay нет resize), дальше прокрутка;
+    // диктовка ведёт курсор в конец — последние слова видны (пользователь, 09.12.2026: не растягивать заранее).
+    this.input.set_auto_grow(3, 12);
     try { cx.bind_keys?.([{ keystroke: "enter", action: "yggnew_go", context: "YggNewPrompt > Input" }]); } catch {}
     this.input.on("change", (_e, cx) => cx.notify());
     // Картинка из буфера (⌘V без текста) или перетащенный файл: уходят в первом сообщении вместе с текстом.

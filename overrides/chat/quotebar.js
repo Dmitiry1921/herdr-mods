@@ -41,9 +41,9 @@ export class QuoteBar {
       return;
     }
     // ygg: многострочное поле — длинный (надиктованный) ответ уезжал одной строкой вправо (пользователь, 09.12.2026).
-    // Окно Herdr после открытия не растёт: поле на 4 строки, дальше прокрутка. Enter — добавить (composer.js, HerdrQuoteBox).
+    // Поле с одной строки растёт по тексту до 4, дальше прокрутка (окно Herdr не растёт — под 4 строки оно и рассчитано). Enter — добавить (composer.js, HerdrQuoteBox).
     this.input = TextareaState.new({ placeholder: "Ответ на этот кусок" });
-    this.input.set_auto_grow(4, 4);
+    this.input.set_auto_grow(1, 4);
     if (draftOf(p)) this.setText(draftOf(p));
     this.input.on("change", () => saveDraft(this.p, this.input.value()));
     cx.spawn(async (cx) => { await cx.sleep(30); this.input.focus(); if (p.dictate) this.dictate(cx); });
