@@ -245,10 +245,14 @@ export default class YggSidebar extends View {
     if (!d) return [];
     // Чат Herdr прячет свою сессию, только пока его вкладка открыта; старый формат (строки) — как раньше.
     const known = new Set([...(d.mac?.known ?? []).flatMap((k) => (typeof k === "string" ? [k] : this.openChats?.has(k.chat) ? [k.id] : [])), ...taken, ...[...(this.chatIds ?? [])].filter(([c]) => this.openChats?.has(c)).map(([, id]) => id)]);
+    // ygg: сессии, которые вёл чат Herdr, видны и после закрытия вкладки, даже если приложение Claude их не знает
+    // (аккаунт из ygg-settings, свой CLAUDE_CONFIG_DIR): иначе закрытая сессия пропадала совсем (пользователь, 10.12.2026:
+    // «найти теперь не могу сессию»).
+    const herdr = new Set((d.mac?.known ?? []).flatMap((k) => (typeof k === "string" ? [] : [k.id])));
     const out = [], seen = new Set();
     for (const sp of ss) for (const e of sp.ext ?? []) {
       const app = e.kind === "claude" && !sp.machine && this.ext?.mac?.claudeApp?.includes(e.id);
-      if (e.kind === "claude" && !sp.machine && !this.inClaudeApp(e.id)) continue;
+      if (e.kind === "claude" && !sp.machine && !this.inClaudeApp(e.id) && !herdr.has(e.id)) continue;
       if (Boolean(e.starred) !== starred || this.retired.has(e.file) || known.has(e.id) || seen.has(e.id)
         || (!app && (this.hiddenIds?.has(e.id) || this.archive.some((a) => String(a.session ?? "").includes(e.id))))) continue;
       seen.add(e.id);
