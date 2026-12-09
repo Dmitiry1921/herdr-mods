@@ -1838,7 +1838,7 @@ export default class HerdrChat extends View {
         const d = await this.req("fork_points", {}, cx);
         const same = (d?.points ?? []).slice().reverse().filter((p) => (p.text ?? "").trim() === text);
         const p = same[nth] ?? same.at(-1);
-        if (!p) return this.flash("Не нашёл это сообщение в истории сессии: форк через /fork", cx);
+        if (!p) return this.flash("Форк отсюда нельзя: сообщение до сжатия сессии (/compact), Claude Code форкает только после него", cx);
         this.fire("fork", { point: p.id }, cx, (r, cx) => {
           if (it.kind === "user") this.composer.set(r?.text ?? "");
           this.composer.focus();
