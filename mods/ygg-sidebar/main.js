@@ -135,6 +135,10 @@ const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 const RAIL = 52;
 /** Сессия, открытая сейчас: активная вкладка активного пространства. */
 const current = (x) => Boolean(!x.ext && x.tab?.active && x.s?.active);
+// Ссылка на сессию для другой сессии и агента: название и id (по id агент найдёт журнал), клик в чате открывает её
+// (пользователь, 09.12.2026: «скопировать сессию… чтобы при клике… открывалась та сессия»).
+const bareId = (id) => String(id ?? "").split("/").pop().replace(/\.jsonl$/, "").replace(/^rollout-.*?-([0-9a-f]{8}-[0-9a-f-]{27})$/, "$1");
+const sessionLink = (title, kind, id) => `[${String(title || "Сессия").replace(/[\[\]]/g, "")}](herdr://session/${kind}/${bareId(id)})`;
 const unfold = () => { setShared("sidebar.collapsed", false); run("layout.resize", { id: "sidebar", px: shared("sidebar.width") ?? 268 }); };
 
 export default class YggSidebar extends View {
@@ -664,7 +668,7 @@ export default class YggSidebar extends View {
   // Высота меню сессии вне Herdr: пункты по 28, разделители по 9, поля 12.
   extMenuHeight(e, remote) {
     const accounts = !remote && e.kind === "claude" && this.claudeProfiles.length > 1;
-    const menu = 12 + 28 + (accounts ? 28 : 0) + 9 + 28 * 2 + 9 + 28;
+    const menu = 12 + 28 + (accounts ? 28 : 0) + 9 + 28 * 3 + 9 + 28;
     return accounts ? Math.max(menu, Math.min(280, 54 + this.claudeProfiles.length * 30)) : menu; // и список аккаунтов влезает
   }
 
@@ -701,6 +705,8 @@ export default class YggSidebar extends View {
         item("claude-profile", "users", "Продолжить под аккаунтом", "Выбрать аккаунт для копии переписки",
           (cx) => { this.view = "claude-profile"; cx.notify(); }, true, "", svg(`${ICONS}/chevron-right.svg`).size(12).text_color(t.dim))))
       .child(line())
+      .child(item("copy-link", "link", "Скопировать ссылку на сессию", "Вставь в чат: там она с названием, клик открывает сессию. Клик — скопировать",
+        done(() => copy(sessionLink(e.title, e.kind, bare))), Boolean(bare && e.kind), "у сессии нет id"))
       .child(item("copy-cmd", "terminal", "Скопировать команду продолжения", "Команда, которая откроет эту сессию в терминале. Клик — скопировать", done(() => {
         const env = source ? `env ${claudeEnvArgs(appHome(), source).map(shellQuote).join(" ")} ` : "";
         copy(`cd ${shellQuote(e.cwd)} && ${e.kind === "codex" ? `codex resume ${bare}` : `${env}claude --resume ${bare}`}`);
@@ -813,6 +819,10 @@ export default class YggSidebar extends View {
       .child(item("move", "folder-input", "Перенести в проект", "Сессия продолжится в другом проекте. Клик — выбрать проект",
         (cx) => { this.view = "move"; cx.notify(); }, local && agent, svg(`${ICONS}/chevron-right.svg`).size(12).text_color(t.dim)))
       .child(line())
+      .child(item("copy-link", "link", "Скопировать ссылку на сессию", "Вставь в чат: там она с названием, клик открывает сессию. Клик — скопировать", done(async () => {
+        const id = await this.sessionOf(info);
+        if (id) copy(sessionLink(tab.name, info.kind, id));
+      }), agent))
       .child(item("copy-cmd", "terminal", "Скопировать команду продолжения", "Команда, которая откроет эту сессию в терминале. Клик — скопировать", done(async () => {
         const id = await this.sessionOf(info);
         const bare = String(id ?? "").split("/").pop().replace(/\.jsonl$/, "").replace(/^rollout-.*?-([0-9a-f]{8}-[0-9a-f-]{27})$/, "$1");
@@ -1063,7 +1073,7 @@ export default class YggSidebar extends View {
       .when(tab.active && s.active, (el) => el.bg(t.selected))
       .when(!(tab.active && s.active), (el) => el.hover((st) => st.bg(t.hover)))
       .on_mouse_down("right", (e) => openOverlay({ mod: "ygg-sidebar", kind: "popup", width: 280,
-        height: !remote && info.kind === "claude" && this.claudeProfiles.length > 1 ? 295 : 263,
+        height: !remote && info.kind === "claude" && this.claudeProfiles.length > 1 ? 323 : 291,
         at: { x: e.position?.x ?? 40, y: e.position?.y ?? 80 }, props: { smenu: { tab: tab.id, space: s.id } } }))
       .on_hover((h, cx) => { this.hovered = h ? pkey : this.hovered === pkey ? null : this.hovered; this.hoverOnly = true; cx.notify(); }), "s", tab.id, flat ? "__pins" : s.name, () => this.open(s, tab, info))
       .child(this.withGlobe(div().flex_none().when(sleeping, (el) => el.opacity(0.55)).child(this.agentIcon(info.kind, t)), remote ? s.machine : null, t))
@@ -1286,6 +1296,17 @@ export default class YggSidebar extends View {
     // Закрепление из меню сессии (меню — отдельная копия мода): команда через shared.
     const cmd = shared("ygg.pinCmd");
     if (cmd && cmd.n !== this.lastPinCmd && !this.smenu && !this.popup && !this.menu) { this.lastPinCmd = cmd.n; if (cmd.n > (this.bornAt ??= Date.now())) { this.pins.has(cmd.key) ? this.pins.delete(cmd.key) : this.pins.add(cmd.key); save("ygg.pins", [...this.pins]); } }
+    // Клик по ссылке на сессию в чате (rich.js): открыть её здесь — вкладку, если она открыта, иначе строку панели.
+    const go = shared("ygg.openSession");
+    if (go && go.n !== this.lastGo && !this.smenu && !this.popup && !this.menu) {
+      this.lastGo = go.n;
+      if (go.n > (this.bornAt ??= Date.now()) && !this.goToChat(go.id)) {
+        const x = this.itemOf.get(go.id) ?? [...this.itemOf].find(([k]) => bareId(k) === go.id)?.[1]; // ключ бывает путём к файлу
+        if (x?.ext) this.openExternal(x.s, x.ext);
+        else if (x?.tab) this.open(x.s, x.tab, x.info);
+        else notify({ title: "Сессия не найдена", body: `В панели нет сессии ${go.id}: она в архиве или на другом компьютере.`, level: "warning" });
+      }
+    }
     // ygg: наведение на строку перерисовывает панель, а пересчёт всех сессий и проектов (копия ygg.ext, session()
     // каждой вкладки) дорогой — панель тормозила под курсором (пользователь, 07.12.2026). Перерисовка только от
     // наведения берёт посчитанное за последние 1,5 с: от наведения меняются лишь кнопки строки.

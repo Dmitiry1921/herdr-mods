@@ -112,7 +112,9 @@ export class QuoteBar {
       const row = (id, ic, text, tip, act) => btn(id, tip, (cx) => { act(cx); close(); }).w_full().child(icon(ic, 14)).child(text);
       return v_flex().size_full().p(4).gap(2).bg(bg).text_size(13).text_color(t.foreground)
         .child(row("l-open", "globe", "Открыть в браузере", url, () => {
-          if (/^https?:\/\//i.test(url)) openUrl(url); else exec("open", ["--", url]).catch(() => {});
+          const session = /^herdr:\/\/session\/[\w-]+\/([\w-]+)/i.exec(url);
+          if (session) setShared("ygg.openSession", { id: session[1], n: Date.now() });
+          else if (/^https?:\/\//i.test(url)) openUrl(url); else exec("open", ["--", url]).catch(() => {});
         }))
         .child(row("l-copy", "copy", "Скопировать ссылку", url, (cx) => cx.write_to_clipboard(url)));
     }

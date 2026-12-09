@@ -5,7 +5,7 @@
 // without blocks a message is one markdown block, as in v1.
 
 import { div, image } from "gpui-kit";
-import { appHome, exec, home, notify, openOverlay } from "herdr";
+import { appHome, exec, home, notify, openOverlay, setShared } from "herdr";
 import { openUrl } from "./links.js";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { MOD, alpha, codeLine, homeRel, icon, plural, spinner } from "./util.js";
@@ -39,6 +39,9 @@ async function resolveLink(url, base) {
 
 export async function openTarget(target) {
   if (!target) return;
+  // Ссылка на сессию (меню сессии в боковой панели): открывает её боковая панель — она знает, где сессия лежит.
+  const session = /^herdr:\/\/session\/[\w-]+\/([\w-]+)/i.exec(target);
+  if (session) return void setShared("ygg.openSession", { id: session[1], n: Date.now() });
   if (/^https?:\/\//i.test(target)) return openUrl(target);
   try {
     const result = await exec("open", ["--", target]);
