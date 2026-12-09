@@ -13,6 +13,10 @@ import { v_flex } from "gpui-base";
 
 const OVERSCAN = 400;
 const EST = { user: 80, assistant: 120, thinking: 34, tool: 44, notice: 32, custom: 56, group: 40, footer: 32, activity: 38 };
+// ygg: сообщения, из которых сделана строка. id группы — от её первой команды (rows.js `g-<id>`): подгруженная история
+// дописывает команды в начало группы, id меняется, и якорь по id терялся — экран прыгал (пользователь, 09.12.2026).
+// Тогда якорь ищется по сообщениям строки.
+const keysOf = (r) => (r.kind === "group" ? r.items.map((x) => x.id) : r.kind === "item" ? [r.item.id] : [r.id]);
 
 export class Timeline {
   constructor(id) {
@@ -82,7 +86,8 @@ export class Timeline {
       place = (e) => (total <= this.viewH ? e.top(0) : e.bottom(0));
     } else {
       // место на экране держит якорь: top — от него, а не наоборот
-      const ai = this.anchor ? items.findIndex((x) => x.id === this.anchor.id) : -1;
+      let ai = this.anchor ? items.findIndex((x) => x.id === this.anchor.id) : -1;
+      if (ai < 0 && this.anchor?.keys) ai = items.findIndex((x) => keysOf(x).some((k) => this.anchor.keys.includes(k)));
       if (ai >= 0) this.top = offs[ai] - this.anchor.y;
       this.top = Math.max(0, Math.min(this.top, total - this.viewH));
       let i = 0;
@@ -90,7 +95,7 @@ export class Timeline {
       while (i < items.length && offs[i] < this.top + this.viewH + OVERSCAN) rows.push(i++);
       // новый якорь — первая строка, видная хотя бы краем
       const a = rows.find((k) => offs[k] + this.h(items[k]) > this.top) ?? rows[0];
-      this.anchor = a === undefined ? null : { id: items[a].id, y: offs[a] - this.top };
+      this.anchor = a === undefined ? null : { id: items[a].id, keys: keysOf(items[a]), y: offs[a] - this.top };
       const y = this.anchor?.y ?? 0;
       const cut = a === undefined ? 0 : rows.indexOf(a);
       const above = rows.slice(0, cut), below = rows.slice(cut);
