@@ -37,7 +37,15 @@ const lastJSON = (lines, test) => {
   }
   return null;
 };
-const PATHS = `${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:${process.env.PATH}`;
+// codex ставится через npm и лежит в bin версии nvm (вместе с node, который ему нужен): без этих папок app-server не
+// запускался, и лимиты Codex пропали из нижней строки с 06.12.2026 (пользователь, 09.12.2026). Новее версия — раньше.
+const NVM = (() => {
+  try {
+    const v = fs.readdirSync(`${HOME}/.nvm/versions/node`).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    return v.map((x) => `${HOME}/.nvm/versions/node/${x}/bin`).join(":");
+  } catch { return ""; }
+})();
+const PATHS = `${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:${NVM ? `${NVM}:` : ""}${process.env.PATH}`;
 const sh = (cmd, args, timeout = 3000, allowFailure = false) => {
   try {
     return execFileSync(cmd, args, { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, PATH: PATHS } }).trim();
