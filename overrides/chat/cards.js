@@ -151,7 +151,11 @@ function fileCard(id, path, c) {
 }
 
 // Не влезет ли самая длинная строка в одну строку пузыря (14 px, с запасом на широкие буквы и поля).
-const wide = (text, c) => Math.max(0, ...String(text ?? "").split("\n").map((l) => l.length)) * 8.5 + 2 * SPACE.bubble.x > c.colW * 0.85;
+// ygg: ширина пузыря — с местом под кнопки слева (время, копировать, цитировать, править: ~130 px при наведении).
+// Было 85% колонки: при наведении кнопки не влезали, пузырь сжимался, длинное сообщение прыгало 1352 ↔ 74 px по высоте,
+// и лента дёргалась и прибивала вниз при прокрутке (дамп чата c-3f6c985c, 09.12.2026).
+const bubbleW = (c) => Math.round(Math.min(c.colW * 0.85, c.colW - 140));
+const wide = (text, c) => Math.max(0, ...String(text ?? "").split("\n").map((l) => l.length)) * 8.5 + 2 * SPACE.bubble.x > bubbleW(c);
 
 function user(it, c) {
   const t = c.t;
@@ -186,12 +190,12 @@ function user(it, c) {
     .child(div().flex_none().pb(2).child(actions(it, null, c, { align: "end", text: typedText(it, text) })))
     // ygg: вложения над пузырём, как в Codex: превью картинок и карточки файлов, в пузыре только текст.
     // Пузырь человека заметен на фоне чата: светлее фона и с рамкой, ответы агента идут без пузыря.
-    .child(v_flex().max_w(Math.round(c.colW * 0.85)).gap(8).items_end()
+    .child(v_flex().max_w(bubbleW(c)).gap(8).items_end()
       .when(Boolean(it.imagePaths?.length) || app.files.length > 0, (e) => e.child(h_flex().gap(8).flex_wrap().justify_end()
         .children([images(it.imagePaths, it.imageSizes, it.id, c), ...app.files.map((p, j) => fileCard(`file-${it.id}-${j}`, p, c))].filter(Boolean))))
       // ygg: длинный текст — пузырь во всю ширину колонки: колонка сжимается по содержимому, и без заданной ширины
       // длинная строка растягивала пузырь шире окна (текст уезжал влево за край). Короткий — по размеру текста.
-      .when(Boolean(text) || Boolean(skill) || tags.length > 0, (e) => e.child(v_flex().when(wide(text, c), (x) => x.w(Math.round(c.colW * 0.85))).gap(6).px(b.x).py(b.y).rounded(b.r).bg(t.selected ?? t.raised).border_1().border_color(t.border)
+      .when(Boolean(text) || Boolean(skill) || tags.length > 0, (e) => e.child(v_flex().when(wide(text, c), (x) => x.w(bubbleW(c))).gap(6).px(b.x).py(b.y).rounded(b.r).bg(t.selected ?? t.raised).border_1().border_color(t.border)
         .when(tags.length > 0, (x) => x.child(h_flex().gap(8).text_size(11).text_color(t.dim).children(tags)))
         .children(content))));
 }
