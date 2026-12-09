@@ -239,7 +239,7 @@ export default class Tabs extends View {
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel(e => this.wheel(e))
       .child(h_flex().flex_1().min_w(0).h_full().items_center().px(6).child(title))
-      .child(button("tab-new", svg("mods/ygg-new/icons/plus.svg").size(15), () => openOverlay({ mod: "ygg-new", kind: "dialog", width: 720, height: 270, props: { spaces: space ? [space.id] : [] } }))
+      .child(button("tab-new", svg("mods/ygg-new/icons/plus.svg").size(15), () => openOverlay({ mod: "ygg-new", kind: "dialog", width: 720, height: 430, props: { spaces: space ? [space.id] : [] } }))
         .id("tab-new").tooltip("Новая сессия. Клик — выбрать агента, модель и где запускать"))
       .child(panelButton("summary", "Сводка", "mods/ygg-panel/icons/panel.svg"))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))

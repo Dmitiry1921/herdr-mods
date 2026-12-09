@@ -1768,15 +1768,21 @@ export default class HerdrChat extends View {
   }
   // Команду из окошка цитаты читает и из файла (quotebar.js send), пока окошко открывали за последний час.
   pollQuoteFile(cx) {
-    if (!this.quoteWatchUntil || Date.now() > this.quoteWatchUntil || this.quoteReading) return;
+    // ygg: всегда, а не только пока этот экземпляр чата открывал окошко: после перезагрузки мода он про окошко не знал,
+    // и Enter в окошке «ничего не делал» (пользователь, 09.12.2026). Нет файла — дешёвый ENOENT.
+    if (this.quoteReading) return;
     this.quoteReading = true;
     fs.readFile(quoteCmdFile(this.chat), "utf8").then((raw) => { this.takeQuote(cx, JSON.parse(raw)); })
       .catch(() => {}).finally(() => { this.quoteReading = false; });
   }
   takeQuote(cx, fromFile = null) {
     const cmd = fromFile ?? shared("ygg.quoteCmd");
-    if (!cmd || cmd.chat !== this.chat || cmd.n === this.lastQuote || cmd.n < (this.bornAt ??= Date.now())) return;
+    if (!cmd || cmd.chat !== this.chat) return;
+    // Файл — команда, которую ещё не взяли (взятую стираем): берём и после перезагрузки, если ей меньше 10 минут.
+    if (fromFile && cmd.n === this.lastQuote) { fs.unlink(quoteCmdFile(this.chat)).catch(() => {}); return; }
+    if (cmd.n === this.lastQuote || (fromFile ? Date.now() - cmd.n > 600000 : cmd.n < (this.bornAt ??= Date.now()))) return;
     this.lastQuote = cmd.n;
+    fs.unlink(quoteCmdFile(this.chat)).catch(() => {});
     // ответ забран — черновик окошка цитаты больше не нужен (quotebar.js draftKey)
     const drafts = { ...(shared("ygg.quoteDrafts") ?? {}) };
     if (delete drafts[`${cmd.chat}:${String(cmd.text ?? "").slice(0, 300)}`]) setShared("ygg.quoteDrafts", drafts);
@@ -2582,6 +2588,7 @@ export default class HerdrChat extends View {
         const d = raw ? JSON.parse(raw) : null;
         if (d && !this.composer.value && !this.composer.chips.length) {
           if (d.text) this.composer.set(d.text);
+          if (Array.isArray(d.quotes) && !this.composer.quotes.length) this.composer.quotes.push(...d.quotes);
           for (const ch of d.chips ?? []) Object.assign(this.composer.addChip(ch.path, { size: ch.size ?? null }), { label: ch.label ?? ch.path.split("/").pop() });
         }
       } catch {}
@@ -2591,7 +2598,9 @@ export default class HerdrChat extends View {
   }
   draftJSON() {
     const chips = this.composer.chips.filter((c) => !c.pending).map((c) => ({ path: c.path, size: c.size, label: c.label }));
-    return this.composer.value.trim() || chips.length ? JSON.stringify({ text: this.composer.value, chips }) : "{}";
+    // ygg: и цитаты — чат перезагружается при каждой установке модов, и взятая цитата пропадала (09.12.2026)
+    const quotes = this.composer.quotes;
+    return this.composer.value.trim() || chips.length || quotes.length ? JSON.stringify({ text: this.composer.value, chips, quotes }) : "{}";
   }
   saveDraft() {
     if (this.peekMode || this.draftSaved == null) return;

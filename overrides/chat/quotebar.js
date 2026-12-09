@@ -4,14 +4,14 @@
 // вопросов агента по очереди и в любом порядке и отправить всё одним сообщением. Окна — копии мода (overlay),
 // свой чат они находят по id: команда идёт через shared «ygg.quoteCmd» (main.js takeQuote).
 import { div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
 import { appHome, closeOverlay, exec, openOverlay, props, setShared, shared, theme } from "herdr";
 import * as fs from "fs/promises";
 import { alpha, icon, spinner, MOD } from "./util.js";
 import { openUrl } from "./links.js";
 
 const RUN = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); exec "${n:-node}" "$0" "$@"';
-export const BAR = { w: 296, h: 40 }, BOX = { w: 440, h: 156 };
+export const BAR = { w: 296, h: 40 }, BOX = { w: 440, h: 222 };
 // Меню правого клика по ссылке в тексте чата (rich.js linkMenu): та же копия мода, режим link.
 export const LINK_MENU = { w: 230, h: 76 };
 export const quoteCmdFile = (chat) => `${appHome()}/data/herdr-chat/quote-cmd/${chat}.json`;
@@ -40,8 +40,11 @@ export class QuoteBar {
       cx.spawn(async (cx) => { await cx.sleep(30); this.focus.focus(); });
       return;
     }
-    this.input = InputState.new({ placeholder: "Ответ на этот кусок", value: draftOf(p) });
-    this.input.on("submit", (_e, cx) => this.submit(cx));
+    // ygg: многострочное поле — длинный (надиктованный) ответ уезжал одной строкой вправо (пользователь, 09.12.2026).
+    // Окно Herdr после открытия не растёт: поле на 4 строки, дальше прокрутка. Enter — добавить (composer.js, HerdrQuoteBox).
+    this.input = TextareaState.new({ placeholder: "Ответ на этот кусок" });
+    this.input.set_auto_grow(4, 4);
+    if (draftOf(p)) this.setText(draftOf(p));
     this.input.on("change", () => saveDraft(this.p, this.input.value()));
     cx.spawn(async (cx) => { await cx.sleep(30); this.input.focus(); if (p.dictate) this.dictate(cx); });
   }
@@ -65,6 +68,12 @@ export class QuoteBar {
     openOverlay({ mod: MOD, kind: "popup", width: BOX.w, height: BOX.h, at, props: { quoteBar: { ...this.p, box: true, dictate } } });
   }
 
+  // Текст и курсор в конец: поле прокручивается к последним словам, как поле ввода чата при диктовке.
+  setText(text) {
+    this.input.set_value(text);
+    this.input.set_selected_range({ start: text.length, end: text.length });
+  }
+
   submit(cx) {
     if (this.dict) { this.after = true; this.stop(cx); return; } // дораспознать хвост и потом добавить
     const reply = this.input.value().trim();
@@ -86,7 +95,7 @@ export class QuoteBar {
     let shown = "";
     const show = async (cx) => {
       const text = await fs.readFile(`${this.base}.txt`, "utf8").catch(() => "");
-      if (text !== shown) { shown = text; this.input.set_value(pre && text && !/\s$/.test(pre) ? `${pre} ${text}` : `${pre}${text}`); saveDraft(this.p, this.input.value()); cx.notify(); }
+      if (text !== shown) { shown = text; this.setText(pre && text && !/\s$/.test(pre) ? `${pre} ${text}` : `${pre}${text}`); saveDraft(this.p, this.input.value()); cx.notify(); }
       if (!this.live && (await fs.readFile(`${this.base}.live`, "utf8").catch(() => ""))) { this.live = true; cx.notify(); }
     };
     this.dict = "rec"; this.live = false;
@@ -137,8 +146,9 @@ export class QuoteBar {
     const rec = this.dict === "rec", busy = this.dict === "busy" || warm;
     return v_flex().size_full().p(10).gap(8).bg(bg).text_size(13).text_color(t.foreground)
       .child(div().pl(8).border_l_2().border_color(t.border).text_color(t.muted).max_h(38).overflow_hidden().child(p.text))
-      .child(h_flex().gap(6).items_center()
-        .child(div().flex_1().min_w(0).child(Input.new(this.input)))
+      .child(h_flex().gap(6).items_start()
+        .child(div().flex_1().min_w(0).key_context("HerdrQuoteBox").on_action("herdrchat_quote_send", (_e, cx) => this.submit(cx))
+          .child(Textarea.new(this.input).w_full()))
         .child(btn("q-dict", rec ? "Остановить запись. Клик — дораспознать" : "Надиктовать ответ. Клик — запись", (cx) => this.dictate(cx))
           .text_color(rec ? t.ansi1 ?? t.foreground : t.muted)
           .child(busy ? spinner(14, t.muted) : icon(rec ? "square" : "mic", rec ? 11 : 15))))

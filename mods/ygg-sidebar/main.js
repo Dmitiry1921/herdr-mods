@@ -81,7 +81,8 @@ const claudeArchiveRun = (op, id) => exec("sh", ["-c", RUN, `${appHome()}/mods/y
   .then((r) => JSON.parse(r.stdout || "{}")).catch((e) => ({ ok: false, error: String(e) }));
 const ops = (...args) => exec("env", sessionOpsArgs(appHome(), ...args), { timeout: args[0] === "fork" && args[1] === "claude" ? SESSION_OP_TIMEOUT : 40000 }).then((r) => JSON.parse(r.stdout || "{}")).catch((e) => ({ ok: false, error: String(e) }));
 const shellQuote = (s) => "'" + s.replace(/'/g, "'\\''") + "'";
-const copy = (text) => exec("sh", ["-c", 'printf %s "$0" | pbcopy', text]);
+// LC_CTYPE: без него pbcopy читает текст как MacRoman, и кириллица приходила кракозябрами (09.12.2026).
+const copy = (text) => exec("sh", ["-c", 'printf %s "$0" | LC_CTYPE=UTF-8 pbcopy', text]);
 // ponytail: временный лог кликов, убрать после разбора.
 const readJSON = async (file, d) => { try { return JSON.parse((await readTextFile(file)) ?? "null") ?? d; } catch { return d; } };
 // Правка projects.json: перечитать, поменять, записать (expected — защита от чужой записи между ними).
@@ -144,7 +145,7 @@ const unfold = () => { setShared("sidebar.collapsed", false); run("layout.resize
 export default class YggSidebar extends View {
   init(_p, cx) {
     // перерисовка, отложенная окном в 400 мс (render), и запись замеров медленных отрисовок
-    cx.timer.every(450, (cx) => { if (this.memoDirty) { this.memoDirty = false; this.memo = null; cx.notify(); } });
+    cx.timer.every(450, (cx) => { this.openSignal(); if (this.memoDirty) { this.memoDirty = false; this.memo = null; cx.notify(); } });
     cx.timer.every(10000, () => {
       if (!this.slowDirty || props()?.popup || props()?.menu || props()?.smenu) return;
       this.slowDirty = false;
@@ -279,6 +280,29 @@ export default class YggSidebar extends View {
   }
 
   // Вкладка открытого чата Herdr с этой сессией: выбрать её. false — такого чата нет.
+  // Клик по ссылке на сессию в чате (rich.js): открыть её здесь — вкладку, если она открыта, иначе строку панели.
+  // Из отрисовки и из таймера: сигнал из другого мода перерисовку панели не будит.
+  openSignal() {
+    const go = shared("ygg.openSession");
+    if (!go || go.n === this.lastGo || this.smenu || this.popup || this.menu) return;
+    this.lastGo = go.n;
+    if (go.n < (this.bornAt ??= Date.now()) || Date.now() - go.n > 60000 || this.goToChat(go.id)) return;
+    const same = (k) => bareId(k) === go.id;
+    let x = this.itemOf?.get(go.id) ?? [...(this.itemOf ?? [])].find(([k]) => same(k))?.[1]; // ключ бывает путём к файлу
+    // проект в свёрнутой группе панель не рисовала: ищем вкладку и внешнюю сессию напрямую
+    if (!x) for (const sp of spaces()) for (const tab of sp.tabs ?? []) {
+      const info = this.session(tab, this.memo?.tabTerms ?? {}, this.memo?.ps ?? [], this.memo?.kids ?? {});
+      if ([info.sleepId, info.parked, info.docSession, this.chatIds?.get(info.chatId)].some((k) => k && same(k))) x = { s: sp, tab, info };
+    }
+    // начатая вне Herdr: у проекта панели (rows[].ss[].ext) — она и её пространство
+    const home = !x && (this.memo?.rows ?? []).flatMap((r) => r.ss).find((u) => (u.ext ?? []).some((e) => same(e.id)));
+    const ext = home && home.ext.find((e) => same(e.id));
+    if (x?.tab) this.open(x.s, x.tab, x.info);
+    else if (x?.ext) this.openExternal(x.s, x.ext);
+    else if (ext && home) this.openExternal(home, ext);
+    else notify({ title: "Сессия не найдена", body: `В Herdr нет сессии ${go.id}: она в архиве или на другом компьютере.`, level: "warning" });
+  }
+
   goToChat(id) {
     for (const k of shared("ygg.ext")?.mac?.known ?? []) {
       if (typeof k === "string" || k.id !== id || !this.openChats?.has(k.chat)) continue;
@@ -852,7 +876,7 @@ export default class YggSidebar extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_up("left", (_e, cx) => {
         cx.stop_propagation(); this.drag = null;
-        openOverlay({ mod: "ygg-new", kind: "dialog", width: 720, height: 270, props: { spaces: ss.filter((x) => !x.absent).map((x) => x.id),
+        openOverlay({ mod: "ygg-new", kind: "dialog", width: 720, height: 430, props: { spaces: ss.filter((x) => !x.absent).map((x) => x.id),
           projects: ss.map((x) => ({ id: x.id ?? null, name: x.name, folder: x.folder, machine: x.machine ?? null, absent: Boolean(x.absent) })), title, icon: conf.icon, color: conf.color } });
       })
       .child(svg(`${ICONS}/plus.svg`).size(13).text_color(t.muted));
@@ -1296,17 +1320,7 @@ export default class YggSidebar extends View {
     // Закрепление из меню сессии (меню — отдельная копия мода): команда через shared.
     const cmd = shared("ygg.pinCmd");
     if (cmd && cmd.n !== this.lastPinCmd && !this.smenu && !this.popup && !this.menu) { this.lastPinCmd = cmd.n; if (cmd.n > (this.bornAt ??= Date.now())) { this.pins.has(cmd.key) ? this.pins.delete(cmd.key) : this.pins.add(cmd.key); save("ygg.pins", [...this.pins]); } }
-    // Клик по ссылке на сессию в чате (rich.js): открыть её здесь — вкладку, если она открыта, иначе строку панели.
-    const go = shared("ygg.openSession");
-    if (go && go.n !== this.lastGo && !this.smenu && !this.popup && !this.menu) {
-      this.lastGo = go.n;
-      if (go.n > (this.bornAt ??= Date.now()) && !this.goToChat(go.id)) {
-        const x = this.itemOf.get(go.id) ?? [...this.itemOf].find(([k]) => bareId(k) === go.id)?.[1]; // ключ бывает путём к файлу
-        if (x?.ext) this.openExternal(x.s, x.ext);
-        else if (x?.tab) this.open(x.s, x.tab, x.info);
-        else notify({ title: "Сессия не найдена", body: `В панели нет сессии ${go.id}: она в архиве или на другом компьютере.`, level: "warning" });
-      }
-    }
+    this.openSignal();
     // ygg: наведение на строку перерисовывает панель, а пересчёт всех сессий и проектов (копия ygg.ext, session()
     // каждой вкладки) дорогой — панель тормозила под курсором (пользователь, 07.12.2026). Перерисовка только от
     // наведения берёт посчитанное за последние 1,5 с: от наведения меняются лишь кнопки строки.

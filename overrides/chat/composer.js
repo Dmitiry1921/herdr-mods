@@ -45,6 +45,8 @@ export function bindComposerKeys(cx) {
     b.push({ keystroke: "down", action: "herdrchat_down", context: `${ctx} > Input` });
   }
   b.push({ keystroke: "tab", action: "herdrchat_tab", context: "HerdrChatMenu" });
+  // ygg: окошко ответа на цитату (quotebar.js): Enter добавляет ответ, Shift+Enter — новая строка
+  b.push({ keystroke: "enter", action: "herdrchat_quote_send", context: "HerdrQuoteBox > Input" });
   // The dialog card: Enter submits an input; Esc cancels (an editor keeps Enter).
   b.push({ keystroke: "enter", action: "herdrchat_dialog_enter", context: "HerdrChatDialog > Input" });
   b.push({ keystroke: "escape", action: "herdrchat_dialog_escape", context: "HerdrChatDialog" });
@@ -69,6 +71,9 @@ export function rank(name, q) {
 // A skill in the text is a pill (an inline token): its text is the command
 // (`/skill:diagnose`), so the value reads as typed; the pill shows its name.
 export const skillToken = (s) => ({ id: `skill:${s.command}`, text: `/${s.command}`, label: s.name });
+// ygg: ссылка на сессию (боковая панель, «Скопировать ссылку на сессию») — плашкой «@Название»; агенту уходит ссылка целиком.
+const SESSION_LINK = /\[([^\]\n]+)\]\(herdr:\/\/session\/[\w-]+\/[\w-]+\)/g;
+const sessionToken = (text, title) => ({ id: `session:${text}`, text, label: `@${title}` });
 
 // An image chip's thumbnail: a fixed box, so the composer keeps its height while the image loads.
 const THUMB = { w: 64, h: 48 };
@@ -95,6 +100,7 @@ export class Composer {
       this.cursor = editEnd(before, this.value);
       if (this.history && this.value !== this.history.text) this.history = null;
       this.pillTyped(before);
+      this.sessionPills();
       onChange?.(cx);
     });
     this.ta.on("focus", (_e, cx) => { this.focused = true; cx.notify(); });
@@ -123,6 +129,7 @@ export class Composer {
       const m = new RegExp(`(^|\\s)${escapeRe(word)}(?=\\s|$)`).exec(text);
       if (m) out.push({ range: { start: m.index + m[1].length, end: m.index + m[1].length + word.length }, token: skillToken(s) });
     }
+    for (const m of text.matchAll(SESSION_LINK)) out.push({ range: { start: m.index, end: m.index + m[0].length }, token: sessionToken(m[0], m[1]) });
     return out.sort((a, b) => a.range.start - b.range.start);
   }
 
@@ -171,6 +178,22 @@ export class Composer {
     this.ta.replace_with_token(skillToken(s));
     this.ta.set_selected_range({ start: this.cursor, end: this.cursor });
     this.value = this.ta.value();
+  }
+
+  // ygg: вставленная ссылка на сессию — плашкой. С конца, чтобы замена не сдвигала ещё не заменённые.
+  sessionPills() {
+    if (!this.value.includes("herdr://session/")) return;
+    const taken = this.tokens();
+    const found = [...this.value.matchAll(SESSION_LINK)]
+      .filter((m) => !taken.some((t) => t.range.start < m.index + m[0].length && t.range.end > m.index)).reverse();
+    if (!found.length) return;
+    for (const m of found) {
+      this.ta.set_selected_range({ start: m.index, end: m.index + m[0].length });
+      this.ta.replace_with_token(sessionToken(m[0], m[1]));
+    }
+    this.value = this.ta.value();
+    this.cursor = Math.min(this.cursor, this.value.length);
+    this.ta.set_selected_range({ start: this.cursor, end: this.cursor });
   }
 
   // A skill picked from the menu: a pill in place of the "/query" being typed, then a space.

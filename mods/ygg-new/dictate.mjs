@@ -130,6 +130,11 @@ const ding = (name) => new Promise((r) => { const p = spawn("afplay", ["-v", "0.
 // кнопка уже показывала запись, а первые слова не писались вовсе (пользователь, 07.12.2026). Теперь Tink звучит,
 // когда первые байты записи уже пришли: звук — знак «говори», а поле до него пишет «включаю микрофон» (<base>.live).
 const mic = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", ...(process.env.DICTATE_FILE ? ["-re", "-i", process.env.DICTATE_FILE] : ["-f", "avfoundation", "-i", ":default"]), "-ac", "1", "-ar", String(RATE), "-f", "s16le", "-flush_packets", "1", "-y", `${base}.pcm`], { env, stdio: ["ignore", "ignore", "pipe"] });
+// Herdr убивает диктовку и SIGKILL (перезагрузка мода, таймаут exec): обработчики сигналов ниже не успевают, а ffmpeg
+// осиротевшим писал микрофон часами (09.12.2026: шесть записей, 1,6 ГБ, самая старая с утра). Сторож снаружи гасит его.
+spawn(process.execPath, ["-e", `const [p,m]=process.argv.slice(1).map(Number);const alive=(x)=>{try{process.kill(x,0);return true}catch{return false}};
+setInterval(()=>{if(!alive(m))process.exit(0);if(!alive(p)){try{process.kill(m,"SIGINT")}catch{}process.exit(0)}},1000);`, String(process.pid), String(mic.pid)],
+  { stdio: "ignore", detached: true }).unref();
 let micErr = "";
 mic.stderr.on("data", (d) => { micErr += d; });
 const micDone = new Promise((r) => mic.on("exit", r));

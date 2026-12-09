@@ -129,7 +129,9 @@ export default class YggNew extends View {
     // (пользователь, 08.12.2026). До 4 строк видно, дальше прокрутка; Enter — запустить, Shift+Enter — новая строка
     // (привязка «YggNewPrompt > Input», как у поля чата composer.js).
     this.input = TextareaState.new({ placeholder: "Опиши задачу для агента" });
-    this.input.set_auto_grow(1, 4);
+    // Окно Herdr после открытия не растёт (у overlay нет resize): поле сразу на всё окно, длинное прокручивается,
+    // диктовка ведёт курсор в конец — последние слова видны (пользователь, 09.12.2026).
+    this.input.set_auto_grow(12, 12);
     try { cx.bind_keys?.([{ keystroke: "enter", action: "yggnew_go", context: "YggNewPrompt > Input" }]); } catch {}
     this.input.on("change", (_e, cx) => cx.notify());
     // Картинка из буфера (⌘V без текста) или перетащенный файл: уходят в первом сообщении вместе с текстом.
@@ -291,7 +293,7 @@ export default class YggNew extends View {
     let shown = "";
     const show = async (cx) => {
       const text = await fs.readFile(`${base}.txt`, "utf8").catch(() => "");
-      if (text !== shown) { shown = text; this.input.set_value(glue(text)); cx.notify(); }
+      if (text !== shown) { shown = text; const v = glue(text); this.input.set_value(v); this.input.set_selected_range({ start: v.length, end: v.length }); cx.notify(); }
       if (!this.dictLive && (await fs.readFile(`${base}.live`, "utf8").catch(() => ""))) { this.dictLive = true; cx.notify(); }
     };
     this.dict = "rec"; this.dictErr = null; this.dictLive = false;
