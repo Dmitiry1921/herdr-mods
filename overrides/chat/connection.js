@@ -260,6 +260,9 @@ export class Connection {
     if (profile) {
       for (const key of [...CLAUDE_AUTH_ENV, "CLAUDE_CONFIG_DIR"]) delete env[key];
     }
+    // ygg: браузер (Claude in Chrome) — как у Claude Code с --chrome; без флага в режиме -p его инструментов нет
+    // (пользователь, 09.12.2026: «почему у herdr сессий нет браузера»). Только на этом Mac: на сервере Chrome нет.
+    const cargs = provider === "claude" && !this.o.remote && !agent.args.some((x) => /^--(no-)?chrome$/.test(x)) ? [...agent.args, "--chrome"] : agent.args;
     const args = [
       // No --name: the registry and the herdr-chat.chat label identify it, and
       // Herdr's toasts then show the title the host sets (OSC 0). No herdr.*
@@ -280,7 +283,7 @@ export class Connection {
         ...(this.o.handOver.thinking ? ["--thinking", this.o.handOver.thinking] : [])] : []),
       // The agent's command and arguments (readConfig).
       ...(agent.command ? [`--${provider}`, agent.command] : []),
-      ...(agent.args.length ? ["--", ...agent.args] : []),
+      ...(cargs.length ? ["--", ...cargs] : []),
     ];
     if (this.o.paused?.()) return;
     this.launching = hc(args);
