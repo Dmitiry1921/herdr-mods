@@ -445,4 +445,31 @@ if (agent === "codex") {
 for (const c of connectors) Object.assign(c, icon(c.name));
 connectors.sort((a, b) => Number(b.on) - Number(a.on));
 
-process.stdout.write(JSON.stringify({ agent, cwd, repo, prs, context, breakdown, limits, connectors, chat: !!chat, machine: machine || null }));
+// Субагенты сессии Claude: <файл сессии без .jsonl>/subagents/agent-*.meta.json и их транскрипты рядом.
+// Там и вложенные (субагенты субагентов), которых поток CLI в чат не отдаёт.
+// ponytail: «работает» = нет finished и транскрипт менялся за 10 минут; дольше молчит — «прерван».
+const subagents = [];
+if (agent === "claude" && sessionFile) {
+  const dir = path.join(sessionFile.replace(/\.jsonl$/, ""), "subagents");
+  let files = []; try { files = fs.readdirSync(dir).filter((x) => x.endsWith(".meta.json")); } catch {}
+  for (const f of files) {
+    const m = readJSON(path.join(dir, f)), log = path.join(dir, f.replace(/\.meta\.json$/, ".jsonl"));
+    if (!m) continue;
+    let mtime = 0, start = 0, last = null;
+    try { mtime = fs.statSync(log).mtimeMs; } catch {}
+    try { start = Date.parse(JSON.parse(fs.readFileSync(log, "utf8").slice(0, 65536).split("\n")[0]).timestamp) || 0; } catch {}
+    if (!m.finished) for (const l of tail(log, 262144).reverse()) {
+      if (!l.includes('"tool_use"')) continue;
+      try {
+        const b = (JSON.parse(l).message?.content ?? []).filter((x) => x.type === "tool_use").at(-1), i = b?.input ?? {};
+        if (b) { last = `${b.name} ${i.description ?? i.command ?? i.file_path ?? i.pattern ?? i.url ?? i.query ?? ""}`.trim().slice(0, 160); break; }
+      } catch {}
+    }
+    const state = m.finished ? "done" : Date.now() - mtime < 600000 ? "running" : "stopped";
+    subagents.push({ id: f, title: m.description ?? m.agentType ?? "Субагент", type: m.agentType ?? "", depth: m.spawnDepth ?? 1,
+      state, last, start, ms: start ? (state === "running" ? Date.now() : mtime) - start : 0 });
+  }
+  subagents.sort((a, b) => (b.state === "running") - (a.state === "running") || b.start - a.start);
+}
+
+process.stdout.write(JSON.stringify({ agent, cwd, repo, prs, context, breakdown, limits, connectors, subagents, chat: !!chat, machine: machine || null }));

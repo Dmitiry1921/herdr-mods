@@ -40,7 +40,7 @@ const RUN = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail 
 const k = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n)));
 const PURPLE = "#9f8fef";
 // Разделы панели: порядок, свёрнутые и закреплённые (закреплённые видны поверх сессии, когда панель скрыта).
-const SECTIONS = { env: "Среда", context: "Контекст", limits: "Лимиты", prs: "Запросы на слияние", hooks: "Хуки Codex", connectors: "Коннекторы" };
+const SECTIONS = { env: "Среда", agents: "Субагенты", context: "Контекст", limits: "Лимиты", prs: "Запросы на слияние", hooks: "Хуки Codex", connectors: "Коннекторы" };
 const PREFS = "ygg-panel.prefs";
 // shared, а не localStorage: у плавающей копии мода своё хранилище, а настройки нужны обеим.
 const EMPTY = () => ({ order: [], collapsed: {}, pinned: [], open: {} });
@@ -291,6 +291,25 @@ export default class YggPanel extends View {
     return rows;
   }
 
+  // Субагенты сессии: работающие сверху (синий, как в Yggdrasil), под ними их последний шаг; готовые — зелёная галочка.
+  agentRows(d, t) {
+    const dur = (ms) => (ms >= 3600000 ? `${Math.floor(ms / 3600000)} ч ${Math.floor((ms % 3600000) / 60000)} мин`
+      : ms >= 60000 ? `${Math.floor(ms / 60000)} мин` : `${Math.max(1, Math.round(ms / 1000))} с`);
+    const list = d.subagents.slice(0, 12), rows = [];
+    for (const a of list) {
+      const run = a.state === "running";
+      const mark = run ? svg("mods/workspace-chrome/spinner.svg").size(14).text_color(BLUE).spin(900)
+        : a.state === "done" ? svg("mods/workspace-chrome/circle-check.svg").size(14).text_color(GREEN)
+        : svg("mods/chat/icons/bot.svg").size(14).text_color(YELLOW);
+      const word = run ? "работает" : a.state === "done" ? "готов" : "молчит больше 10 минут, похоже, прерван";
+      rows.push(this.row(mark, a.title, div().text_color(t.dim).child(a.ms ? dur(a.ms) : ""), t,
+        `${a.type || "субагент"}${a.depth > 1 ? `, запущен другим субагентом` : ""}: ${word}`));
+      if (run && a.last) rows.push(h_flex().h(20).pl(36).pr(14).flex_none().items_center().text_size(12).text_color(t.dim)
+        .child(div().flex_1().min_w(0).truncate().child(a.last)));
+    }
+    return rows;
+  }
+
   limitRows(d, t) {
     const L = d.limits ?? {}, rows = [];
     for (const account of [L.claude, ...(L.claudeProfiles ?? [])]) {
@@ -358,13 +377,16 @@ export default class YggPanel extends View {
     if (!d) return v_flex().size_full().bg(t.chrome).text_size(13).text_color(t.foreground).child(this.row(null, "Нет данных", null, t));
     const parts = {
       env: () => this.section("env", t, null, this.envRows(d, t), p),
+      agents: () => (d.subagents?.length ? this.section("agents", t, (() => { const n = d.subagents.filter((a) => a.state === "running").length; return n ? `${n} работает` : String(d.subagents.length); })(), this.agentRows(d, t), p) : null),
       context: () => this.section("context", t, null, this.contextRows(d, t, p), p),
       limits: () => this.section("limits", t, null, this.limitRows(d, t), p),
       prs: () => (d.repo?.remote ? this.section("prs", t, d.prs?.length ? String(d.prs.length) : null, this.prRows(d, t), p) : null),
       hooks: () => (this.hooks.length ? this.section("hooks", t, String(this.hooks.length), this.hookRows(t), p) : null),
       connectors: () => (d.connectors?.length ? this.section("connectors", t, String(d.connectors.filter((c) => c.on).length), d.connectors.map((c) => this.connector(c, t)), p) : null),
     };
-    const ids = orderOf(p).filter((id) => !this.float || p.pinned.includes(id));
+    // Работающие субагенты видны и в колонке рядом с сессией, даже незакреплённые: там их и ищут.
+    const busy = d.subagents?.some((a) => a.state === "running");
+    const ids = orderOf(p).filter((id) => !this.float || p.pinned.includes(id) || (id === "agents" && busy));
     const list = ids.map((id) => parts[id]()).filter(Boolean);
     if (this.float) return thin("ygg-pins-scroll", v_flex().id("ygg-pins-scroll").w_full().gap(8).text_size(13).text_color(t.foreground)
       .children(list.map((x) => v_flex().flex_none().rounded(12).border_1().border_color(t.border).bg(t.chrome).pb(4).child(x))), "full");
