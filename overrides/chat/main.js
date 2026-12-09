@@ -1307,9 +1307,13 @@ export default class HerdrChat extends View {
     const q = /** @type {{steeringIds?: (string | null)[]}} */ (this.store.state.queue);
     const lane = q?.steeringIds?.includes(id) ? "steer" : "followUp";
     if (op === "remove") return this.fire("queue_remove", { message: id }, cx);
+    // ygg: «прямо сейчас» — прервать ход (и долгий Bash, и ожидание субагента) и отправить очередь сразу:
+    // abort возвращает очередь в поле ввода, send отправляет её (пользователь, 09.12.2026: «как отправить прям сейчас?»).
+    // ponytail: отложенные (follow-ups) уходят тем же сообщением; разделять — когда понадобится.
+    if (op === "now") return this.fire("abort", {}, cx, (d, cx) => { this.restoreQueuedDraft(d); this.send(cx); cx.notify(); });
     if (op === "move") {
       const to = lane === "steer" ? "followUp" : "steer";
-      this.flash(to === "steer" ? "Steering with it now" : "Moved to the follow-ups: it goes after this run", cx);
+      this.flash(to === "steer" ? "Steer: the agent gets it at its next step (Interrupt & send: right away)" : "Moved to the follow-ups: it goes after this run", cx);
       return this.fire("queue_move", { message: id, to }, cx);
     }
     if (op === "edit") {

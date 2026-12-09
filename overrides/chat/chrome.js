@@ -247,7 +247,7 @@ export function queueChips(v, s, t) {
       const btn = (name, tip, what) => div().id(`queued-${name}-${kind}-${i}`).flex_none().p(3).rounded(5).cursor_pointer().text_color(t.dim)
         .hover((st) => st.text_color(t.foreground).bg(t.hover)).tooltip(tip)
         .on_click((_e, cx) => { cx.stop_propagation(); v.control(`queue:${what}:${id}`, cx); })
-        .child(icon(name === "move" ? "arrow-left-right" : "x", 11.5));
+        .child(icon(name === "move" ? "arrow-left-right" : name === "now" ? "corner-down-left" : "x", 11.5));
       return h_flex().id(`queued-${kind}-${i}`).min_h(26).pl(10).pr(4).gap(6).items_center().text_size(12)
         .when(i > 0, (e) => e.border_t_1().border_color(alpha(color, 0.18)))
         .when(can, (e) => e.cursor_pointer().hover((st) => st.bg(alpha(color, 0.1))).tooltip("Click to edit it in the composer")
@@ -255,6 +255,7 @@ export function queueChips(v, s, t) {
         .when(Boolean(who), (e) => e.child(div().flex_none().text_color(t.dim).child(`Report from ${who}`)))
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(text))
         .when(can, (e) => e
+          .child(btn("now", "Interrupt & send now: stops the current step (a running command or subagent) and sends this", "now"))
           .child(btn("move", kind === "steer" ? "Move to the follow-ups (after this run)" : "Steer with it now (next turn)", "move"))
           .child(btn("remove", "Remove from the queue", "remove")));
     });
