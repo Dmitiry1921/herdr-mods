@@ -101,7 +101,10 @@ function actions(it, footer, c, { align = "start", text } = {}) {
     .when(on, (e) => e.child(copyButton(`msg:${it.id}`, text ?? it.text ?? "", c, { size: 12.5 }))
       // ygg: цитата в поле ввода; выделенный и скопированный (⌘C) кусок этого сообщения — он, иначе сообщение целиком.
       .child(btn(`quote-${it.id}`, "text-quote", "Цитировать. Клик — в поле ввода (скопированный кусок сообщения или всё)", (_e, cx) => c.quote(text ?? it.text ?? "", cx)))
-      .when(it.kind === "user", (x) => x.child(btn(`edit-${it.id}`, "pencil", "Edit and resend", (_e, cx) => c.editResend(it, cx)))))
+      .when(it.kind === "user", (x) => x.child(btn(`edit-${it.id}`, "pencil", "Edit and resend", (_e, cx) => c.editResend(it, cx))))
+      .when((it.kind === "user" || it.kind === "assistant") && Boolean(c.forkAt), (x) => x.child(btn(`fork-${it.id}`, "git-branch",
+        it.kind === "user" ? "Форк отсюда: сессия до этого сообщения, его текст в поле ввода" : "Форк отсюда: сессия до этого ответа включительно",
+        (_e, cx) => c.forkAt(it, cx)))))
     : null;
   let foot = null;
   if (footer) {

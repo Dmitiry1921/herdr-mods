@@ -1821,6 +1821,36 @@ export default class HerdrChat extends View {
   }
 
   // Edit and resend: the message's text back in the composer.
+  // ygg: форк от конкретного сообщения кнопкой у сообщения (пользователь, 09.12.2026: «почему нельзя форкнуть от
+  // конкретного сообщения»). Точки форка у хоста — сообщения человека (fork_points, как в /fork): от сообщения человека —
+  // сессия до него, его текст в поле ввода; от ответа агента — сессия до следующего сообщения человека, то есть с этим
+  // ответом, поле ввода не трогаем. Сообщение ↔ точка — по тексту и номеру среди одинаковых.
+  forkAt(it, cx) {
+    if (this.sub) return this.flash("Fork isn't available in a sub-agent's chat: its parent drives this session", cx);
+    const items = this.store.items, i = items.findIndex((x) => x.id === it.id);
+    const typed = (x) => x.kind === "user" && x.source !== "extension" && x.source !== "external" && !x.parent;
+    const target = it.kind === "user" ? it : items.slice(i + 1).find(typed);
+    if (!target) return this.flash("Это последний ответ: сессия и так продолжается с него", cx);
+    const text = typedText(target).trim();
+    const nth = items.slice(0, items.indexOf(target)).filter((x) => typed(x) && typedText(x).trim() === text).length;
+    cx.spawn(async (cx) => {
+      try {
+        const d = await this.req("fork_points", {}, cx);
+        const same = (d?.points ?? []).slice().reverse().filter((p) => (p.text ?? "").trim() === text);
+        const p = same[nth] ?? same.at(-1);
+        if (!p) return this.flash("Не нашёл это сообщение в истории сессии: форк через /fork", cx);
+        this.fire("fork", { point: p.id }, cx, (r, cx) => {
+          if (it.kind === "user") this.composer.set(r?.text ?? "");
+          this.composer.focus();
+          this.flash(it.kind === "user" ? "Форк: сессия до этого сообщения, оно в поле ввода" : "Форк: сессия до этого ответа включительно", cx);
+          cx.notify();
+        });
+      } catch (e) {
+        this.flash(`fork: ${message(e)}`, cx);
+      }
+    });
+  }
+
   editResend(it, cx) {
     const env = /^\s*<hc from="[^"]*"[^>]*>([\s\S]*?)<\/hc>\s*$/.exec(it.text ?? "");
     this.composer.set(env ? env[1] : typedText(it));
@@ -2560,7 +2590,7 @@ export default class HerdrChat extends View {
       codeBg: t.background, line: alpha(t.border, 0.7), hover: this.hover, activity: this.activity(), lastTool: this.lastTool(),
       codeView: (key) => this.codeViews.get(key)?.entity ?? null,
       toggle: (id, cx) => this.toggle(id, cx), more: (id, cx) => this.more(id, cx),
-      copy: (id, text, cx) => this.copy(id, text, cx), copied: (id) => this.copiedAt.has(id), quote: (text, cx) => this.quote(text, cx),
+      copy: (id, text, cx) => this.copy(id, text, cx), copied: (id) => this.copiedAt.has(id), quote: (text, cx) => this.quote(text, cx), forkAt: (it, cx) => this.forkAt(it, cx),
       enlarge: (p, size, cx, list) => this.enlarge(p, size, cx, list), media: (p) => this.media(p), thumb: (p) => this.thumb(p), openPath: (p) => { exec("open", [p]).catch(() => {}); }, svgSize: (p) => this.svgSize(p), traceThumb: (p, w, h) => this.thumbsSeen?.add(p, w, h),
       openFile: (p, line, cx) => this.openFile(p, line, cx), editResend: (it, cx) => this.editResend(it, cx),
       setHover: (id, on, cx) => this.setHover(id, on, cx), svgHover: this.svgHover ?? null,
