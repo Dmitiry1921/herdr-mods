@@ -13,7 +13,7 @@ import { div, image } from "gpui-kit";
 import { appHome } from "herdr";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { absTime, alpha, count, duration, fileChip, homeRel, icon, money, plural, relTime, shortPath, spinner, thumbnail, typedText, unwrapHc } from "./util.js";
-import { blocks, copyButton, diffView, outputBox, prose, textDiff } from "./rich.js";
+import { blocks, copyButton, diffView, markdown, outputBox, prose, textDiff } from "./rich.js";
 import { cardLive, defaultOpen, groupCards, groupSummary } from "./rows.js";
 import { SPACE } from "./space.js";
 
@@ -173,7 +173,9 @@ function user(it, c) {
   if (it.images && !it.imagePaths?.length) tags.push(h_flex().gap(4).items_center().child(icon("image", 11)).child(plural(it.images, "image")));
   // The actions sit left of the bubble, on its last line: no extra height.
   const b = SPACE.bubble;
-  const body = (key) => div().text_size(14).line_height(`${SPACE.lineH}px`).child(prose(`md-${it.id}${key}`, text || " ", c.cwd));
+  // ygg: по абзацам, как ответы агента (rich.js markdown): длинное сообщение одним TextView у верхнего края экрана меряло
+// себя 74 px вместо 1440 и обратно, и лента прибивала вниз при прокрутке (дамп c-3f6c985c, 09.12.2026)
+  const body = (key) => div().text_size(14).line_height(`${SPACE.lineH}px`).child(markdown(`md-${it.id}${key}`, text || " ", c.cwd));
   const skill = it.skill;
   // What the agent got for the skill, under its pill once opened.
   const skillBody = Boolean(skill?.body) && c.expanded.has(`skill:${it.id}`)
@@ -237,7 +239,7 @@ function report(it, from, text, c) {
         .when(long, (e) => e.child(h_flex().flex_none().gap(4).items_center().text_size(11.5).text_color(t.dim)
           .child(open ? "Fold" : plural(lines.length, "line")).child(icon(open ? "chevron-up" : "chevron-down", 11)))))
       .child(div().border_t_1().border_color(c.line).px(12).py(8).text_size(13.5).line_height("20px")
-        .child(prose(`rp-${it.id}-${open ? 1 : 0}`, shown || " ", c.cwd)))
+        .child(markdown(`rp-${it.id}-${open ? 1 : 0}`, shown || " ", c.cwd)))
       .when(long && !open, (e) => e.child(div().id(`report-more-${it.id}`).px(12).pb(8).text_size(11.5).text_color(t.accent).cursor_pointer()
         .on_click((_e, cx) => c.toggle(`report:${it.id}`, cx)).child("Show all"))));
 }
