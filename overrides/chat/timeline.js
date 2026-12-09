@@ -29,6 +29,16 @@ export class Timeline {
     // блоком, прижатым низом к якорю, и растут вверх: строка, впервые измеренная выше (оценка ≠ настоящая высота),
     // и подгруженная история больше не сдвигают то, что на экране (пользователь, 07.12.2026: «скролл постоянно дёргается»).
     this.anchor = null;
+    // ygg: строка, обрезанная краем ленты (сверху или снизу), меряет себя меньше настоящей: TextView Herdr считает
+    // только видимый кусок (1440 → 74, дамп c-3f6c985c; 752 → 26 и 4153 → 2747 у нижнего края, дамп c-1f384aa3,
+    // 09.12.2026). Высота скакала туда-обратно, и ленту выкидывало вниз. Пока строка видна не целиком, уменьшению
+    // не верим: она держит прежнюю высоту (pin). Целиком на экране — удержание снимается, строка меряет себя заново.
+    // Клик (свернуть, раскрыть) снимает все удержания (main.js toggle).
+    this.pin = new Map();
+  }
+
+  unpin() {
+    this.pin.clear();
   }
 
   h(r) {
@@ -99,21 +109,31 @@ export class Timeline {
         .child(v_flex().absolute().left(0).right(0).top(y).children(below.map((k) => measured(items[k]))));
     }
     this.offsets = new Map(rows.map((i) => [items[i].id, offs[i]]));
+    const whole = (off, h) => off >= this.top && off + h <= this.top + this.viewH; // строка целиком на экране
+    for (const [id, off] of this.offsets) {
+      if (this.pin.has(id) && whole(off, this.pin.get(id))) this.pin.delete(id); // настоящий размер придёт с on_size_change
+    }
     this.shown = rows.map((i) => items[i].id);
     // ygg: следующая пачка истории — за три экрана до верха (не меньше 2000 px), а не у самого потолка: пока листаешь,
     // она успевает прийти выше экрана, и в потолок не упираешься (пользователь, 07.12.2026)
     if (this.top < Math.max(2000, this.viewH * 3) && onNearTop && !this.sticky) onNearTop();
     else if (this.sticky && total < this.viewH && onNearTop) onNearTop();
-    const measured = (it) => div().id(`row-${it.id}`).w_full()
-      .child(row(it)).on_size_change((s, cx) => {
+    const measured = (it) => div().id(`row-${it.id}`).w_full().when(this.pin.has(it.id), (e) => e.min_h(this.pin.get(it.id)))
+      .child(div().w_full().child(row(it)).on_size_change((s, cx) => {
       const old = this.heights.get(it.id);
+      const cut = old !== undefined && !whole(this.offsets.get(it.id) ?? 0, old);
+      if (cut && s.height < old) { // обрезана краем: не верим уменьшению
+        if (this.pin.get(it.id) !== old) { this.pin.set(it.id, old); cx.notify(); }
+        return;
+      }
+      if (!cut) this.pin.delete(it.id);
       if (old === s.height) return;
       this.heights.set(it.id, s.height);
       this.heightsSeen?.add(it.id, Math.round(s.height));
       // A row above the viewport changed size: the anchor keeps the view still (view() puts top back from it).
       // Sticky, a known row growing needs no redraw: it's pinned to the bottom.
       if (!this.sticky || old === undefined) cx.notify();
-    });
+    }));
     return div().id(this.id).relative().flex_1().min_h(0).w_full().overflow_hidden()
       .on_size_change((s, cx) => {
         if (s.height === this.viewH) return;

@@ -1677,6 +1677,7 @@ export default class HerdrChat extends View {
   }
 
   toggle(id, cx) {
+    this.timeline.unpin(); // ygg: свернуть/раскрыть меняет высоту по-настоящему (timeline.js pin)
     if (id.startsWith("g-")) {
       const r = buildRows(this.store.items, this.store.state).find((x) => x.id === id);
       const now = this.groups.get(id) ?? (r ? defaultOpen(r) : false);
@@ -2700,8 +2701,8 @@ export default class HerdrChat extends View {
       .on_size_change((sz, cx) => { if (sz.height !== this.bottomH) { this.bottomH = sz.height; this.debug.mark(); } })
       .when(Boolean(s.dialog), (e) => e.child(this.dialog.view(s.dialog, s.dialogsPending, t, (k, v, cx) => this.answer(k, v, cx), c)))
       .children([widgetTray(this, above, t), queueChips(this, s, t), planStrip(this, s, t)].filter(Boolean))
-      .children(band ? [band] : [])
       .children([this.composer.attachments(t, c)].filter(Boolean))
+      .children(band ? [band] : [])
       .child(composer)
       .children([widgetTray(this, below, t)].filter(Boolean))
       // The hint line, and the branch at its right end.
