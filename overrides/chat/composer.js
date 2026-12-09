@@ -234,6 +234,9 @@ export class Composer {
       if (text !== shown) { shown = text; this.set(glue(text)); cx.notify(); }
     };
     this.dict = "rec"; this.dictErr = null; this.dictLive = false;
+    // Пока диктуешь, поле одной высоты: распознавание переписывает хвост, строк то больше, то меньше, и поле с лентой
+    // дёргались на каждую (пользователь, 09.12.2026). Выросло один раз — и стоит; после записи снова по тексту.
+    this.ta.set_auto_grow(10, 10);
     cx.notify();
     const RUN = 'n=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); exec "${n:-node}" "$0" "$@"';
     const tick = cx.timer.every(100, (cx) => { cx.spawn(show); });
@@ -241,6 +244,7 @@ export class Composer {
     cx.spawn(async (cx) => {
       await exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/dictate.mjs`, base], { timeout: 16 * 60000 }).catch(() => {});
       tick.cancel(); beat.cancel();
+      this.ta.set_auto_grow(1, 10);
       await show(cx);
       if (run.cancel) this.set(pre);
       this.dictErr = run.cancel ? null : await fs.readFile(`${base}.err`, "utf8").catch(() => null);
