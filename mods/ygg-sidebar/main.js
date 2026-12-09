@@ -532,14 +532,21 @@ export default class YggSidebar extends View {
         const own = all.filter((x) => x.labels?.["herdr.tab"] === tab.id && x.state === "live");
         const term = own[0];
         if (own.length !== 1 || term.labels?.["herdr-chat.role"] || term.labels?.["ygg.parked"]) continue;
-        const id = (term.argv ?? []).join(" ").match(new RegExp(`--(?:resume|session-id)[ =]${UUID}`))?.[1];
+        const argv = (term.argv ?? []).join(" ");
+        // ygg: `claude <задание>` без id (так запускают продолжения другие сессии) — по папке: свежий файл сессии в ней
+        // (пользователь, 10.12.2026: «где возможность открыть сессию в UI чата»). ponytail: две сессии Claude в одной
+        // папке — возьмётся самая свежая; различать по времени запуска терминала, если такое понадобится.
+        const id = argv.match(new RegExp(`--(?:resume|session-id)[ =]${UUID}`))?.[1] ?? (/\bclaude\b/.test(argv) && term.cwd ? `cwd:${term.cwd}` : null);
         if (!id) continue;
         const st = typeof term.status === "string" ? term.status : term.status?.state;
         if (st !== "done" && st !== "idle") continue;
         if (!(id in this.autoFile) || (this.autoFile[id] === null && Date.now() - (this.autoAt[id] ?? 0) > 5000)) {
           this.autoAt[id] = Date.now();
           if (!(id in this.autoFile)) this.autoFile[id] = undefined;
-          exec("sh", ["-c", 'ls "$HOME"/.claude/projects/*/"$0".jsonl "$1"/data/ygg-settings/claude/*/projects/*/"$0".jsonl 2>/dev/null | head -1', id, appHome()])
+          const byCwd = id.startsWith("cwd:"), dir = byCwd ? id.slice(4).replace(/[^A-Za-z0-9]/g, "-") : "";
+          exec("sh", ["-c", byCwd
+            ? 'ls -t "$HOME"/.claude/projects/"$0"/*.jsonl "$1"/data/ygg-settings/claude/*/projects/"$0"/*.jsonl 2>/dev/null | head -1'
+            : 'ls "$HOME"/.claude/projects/*/"$0".jsonl "$1"/data/ygg-settings/claude/*/projects/*/"$0".jsonl 2>/dev/null | head -1', byCwd ? dir : id, appHome()])
             .then((r) => { this.autoFile[id] = r.stdout.trim() || null; }).catch(() => { this.autoFile[id] = null; });
           continue;
         }
