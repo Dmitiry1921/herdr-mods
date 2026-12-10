@@ -174,13 +174,20 @@ export default class YggPanel extends View {
       .children(parts.map(([pct, color]) => div().h_full().rounded_full().w(`${Math.max(0, Math.min(100, pct))}%`).bg(color)));
   }
 
+  // Засечка — как в нижней строке (ygg-status meter): сколько ушло бы к этому моменту при ровной трате до сброса.
+  // Заливка левее засечки — укладываешься; правее больше чем на 15 пунктов или от 90% — жёлтая.
   limit(r, t, brand) {
-    const color = r.pct >= 90 ? YELLOW : brand;
-    return v_flex().pt(6).pb(4).flex_none()
+    const pace = r.resetAt && r.minutes ? Math.min(100, Math.max(0, 100 - ((r.resetAt * 1000 - Date.now()) / 60000 / r.minutes) * 100)) : null;
+    const color = r.pct >= 90 || (pace != null && r.pct - pace > 15) ? YELLOW : brand;
+    const tip = `Израсходовано ${r.pct}%` + (pace != null ? `, по ровному темпу было бы ${Math.round(pace)}%` : "");
+    return v_flex().id(`lim-${r.label}-${r.resetAt}`).pt(6).pb(4).flex_none().tooltip(tip)
       .child(h_flex().px(14).gap(8).items_center()
         .child(div().flex_1().min_w(0).truncate().child(r.label))
         .child(div().text_color(t.muted).child(`${r.reset ? `${r.reset} · ` : ""}${r.pct}%`)))
-      .child(this.bar([[r.pct, color]], t));
+      .child(div().relative()
+        .child(this.bar([[r.pct, color]], t))
+        .when(pace != null, (el) => el.child(h_flex().absolute().left(14).right(14).top(3).h(8)
+          .child(div().w(`${pace}%`).flex_none()).child(div().w(1.5).h_full().flex_none().ml(-1).bg(t.foreground)))));
   }
 
   agentHead(kind, plan, t) {
