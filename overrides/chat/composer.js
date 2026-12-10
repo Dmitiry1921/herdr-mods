@@ -76,6 +76,22 @@ const SESSION_LINK = /\[([^\]\n]+)\]\(herdr:\/\/session\/[\w-]+\/[\w-]+\)/g;
 const sessionToken = (text, title) => ({ id: `session:${text}`, text, label: `@${title}` });
 
 
+// Обратное к Composer.message(): «<!-- reply N -->\n> цитата[\n\nответ]» блоками через пустую строку, потом текст.
+// Текст после последней цитаты — сам набранный текст (ответ к последней цитате от него не отличить). Нет цитат — null.
+export function unquote(text) {
+  const parts = String(text ?? "").split(/(?:^|\n\n)<!-- reply \d+ -->\n/);
+  if (parts.length < 2 || parts[0].trim()) return null;
+  const quotes = [];
+  let rest = "";
+  parts.slice(1).forEach((p, i, all) => {
+    const lines = p.split("\n"), n = lines.findIndex((l) => !/^>/.test(l));
+    const quote = (n < 0 ? lines : lines.slice(0, n)).map((l) => l.replace(/^> ?/, "")).join("\n").trim();
+    const after = n < 0 ? "" : lines.slice(n).join("\n").trim();
+    if (i === all.length - 1) { quotes.push({ text: quote, reply: "" }); rest = after; } else quotes.push({ text: quote, reply: after });
+  });
+  return { quotes, text: rest };
+}
+
 export class Composer {
   // `skills()`: the chat's skill commands, [{command, name}] (main.js).
   // `onRemoveChip(chip)`: an image chip's ✕.
@@ -111,6 +127,10 @@ export class Composer {
 
   // The text, with its skill commands as pills.
   set(text) {
+    // ygg: текст с цитатами (из очереди, «Edit and resend», форк) — обратно плашками цитат, а не разметкой
+    // «<!-- reply N -->» и «> …» в поле (пользователь, 10.12.2026: «почему тут оформление кривое»).
+    const q = unquote(text);
+    if (q) { this.quotes = [...this.quotes, ...q.quotes]; text = q.text; }
     const tokens = this.skillSpans(text);
     this.ta.set_value(tokens.length ? { text, tokens } : text);
     this.value = text;

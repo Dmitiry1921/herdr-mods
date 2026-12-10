@@ -48,7 +48,7 @@ import { setOnSelect } from "./rich.js";
 import { BAR, QuoteBar, quoteCmdFile } from "./quotebar.js";
 import { branchChip, emptyState, footerControls, planStrip, queueChips, queueLabels, widgetTray } from "./chrome.js";
 import { openFile } from "./files.js";
-import { Composer } from "./composer.js";
+import { Composer, unquote } from "./composer.js";
 import { Links } from "./links.js";
 import { applyDefaults } from "./defaults.js";
 import { Picker, menuView, slashItems, wheel as wheelMenu } from "./menus.js";
@@ -297,7 +297,9 @@ export default class HerdrChat extends View {
     if (s.title) return s.title;
     const first = this.store.items.find((it) => it.kind === "user" && (it.text?.trim() || it.skill));
     if (first) {
-      const line = (first.text.trim() ? first.text : typedText(first)).replace(/<hc [^>]*>|<\/hc>/g, "").trim().split("\n")[0].replace(/\s+/g, " ");
+      // ygg: сообщение с цитатой — по набранному тексту (или самой цитате), а не «<!-- reply 1 -->»
+      const raw = (first.text.trim() ? first.text : typedText(first)).replace(/<hc [^>]*>|<\/hc>/g, "").trim(), q = unquote(raw);
+      const line = (q ? q.text || q.quotes[0]?.text || raw : raw).trim().split("\n")[0].replace(/\s+/g, " ");
       return line.length > 48 ? line.slice(0, 47).trimEnd() + "…" : line;
     }
     return "New chat";
