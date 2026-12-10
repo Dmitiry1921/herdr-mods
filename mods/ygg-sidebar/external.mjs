@@ -258,7 +258,11 @@ function known(items, routes) {
         // из пути транскрипта только имя файла: в папке проекта бывает свой UUID (scratch-workspaces/<uuid>/…)
         for (const v of [file && path.basename(file), s.session, s.sessionId, s.threadId]) { const m = String(v ?? "").match(UUID); if (m) out.push({ chat: s.chat, id: m[0] }); }
         const id = file && path.basename(file, ".jsonl");
-        if (s.provider !== "claude" || !s.cwd || !file?.startsWith(profiles) || !UUID.test(id)) continue;
+        // ygg: и сессии основного аккаунта (~/.claude/projects), если приложение Claude их не знает: чат Herdr их вёл,
+        // а список приложения — единственный другой источник, и после закрытия вкладки сессия пропадала (пользователь, 10.12.2026).
+        const main = path.join(H, ".claude/projects") + path.sep;
+        if (s.provider !== "claude" || !s.cwd || !(file?.startsWith(profiles) || file?.startsWith(main)) || !UUID.test(id)) continue;
+        if (/\/worktrees\/agent-[0-9a-f]+/.test(s.cwd)) continue; // субагент (hc run в своём worktree): его чат — у родителя
         if (items.some((x) => x.id === id)) continue; // у одной сессии бывает несколько чатов: в списке она одна
         const st = fs.statSync(file);
         const fd = fs.openSync(file, "r");
