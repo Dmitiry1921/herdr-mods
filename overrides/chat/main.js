@@ -2731,7 +2731,10 @@ export default class HerdrChat extends View {
     // (пользователь, 08.12.2026: «блок над чатом не должен быть выше очереди»)
     const bottom = v_flex().id("chat-bottom").w_full().gap(8)
       .on_size_change((sz, cx) => { if (sz.height !== this.bottomH) { this.bottomH = sz.height; this.debug.mark(); } })
-      .when(Boolean(s.dialog), (e) => e.child(this.dialog.view(s.dialog, s.dialogsPending, t, (k, v, cx) => this.answer(k, v, cx), c)))
+      // ygg: длинная карточка вопросов (AskUserQuestion с несколькими вопросами) уходила за нижний край без прокрутки
+      // (пользователь, 10.12.2026: «почему это нельзя проскроллить»): не выше 65% окна чата, дальше прокрутка внутри.
+      .when(Boolean(s.dialog), (e) => e.child(div().id("dlg-scroll").w_full().max_h(Math.max(240, Math.round((this.rootH || 900) * 0.65))).overflow_y_scroll()
+        .child(this.dialog.view(s.dialog, s.dialogsPending, t, (k, v, cx) => this.answer(k, v, cx), c))))
       .children([widgetTray(this, above, t), queueChips(this, s, t), planStrip(this, s, t)].filter(Boolean))
       .children([this.composer.attachments(t, c)].filter(Boolean))
       .children(band ? [band] : [])
@@ -2742,7 +2745,10 @@ export default class HerdrChat extends View {
         .child(div().flex_1().min_w(0).text_size(11).truncate().text_color(this.flashText ? t.blocked : t.dim).child(hintText ?? ""))
         .children([branchChip(this, t, { width: this.colW() })].filter(Boolean)));
     let root = v_flex().id("herdr-chat").key_context("HerdrChat").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
-      .on_size_change((sz, cx) => { if (Math.abs(sz.width - this.width) > 0.5) { this.width = sz.width; this.sized(sz.width); cx.notify(); } })
+      .on_size_change((sz, cx) => {
+        if (Math.abs(sz.height - (this.rootH ?? 0)) > 0.5) { this.rootH = sz.height; cx.notify(); }
+        if (Math.abs(sz.width - this.width) > 0.5) { this.width = sz.width; this.sized(sz.width); cx.notify(); }
+      })
       .on_drop((e, cx) => this.drop(e.paths ?? [], cx))
       .children(this.sub ? [this.subBar(t)] : [])
       // ygg: в пустом чате плашка в колонке над приветствием, у верхнего края её закрывал заголовок панели.
