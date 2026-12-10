@@ -74,6 +74,11 @@ export class Timeline {
   // items: the rows (rows.js); row(r): its element; onNearTop(): page older
   // items; thumb: the scrollbar's color (drawn at the pane's edge while scrolled up).
   view(items, row, { onNearTop, thumb } = {}) {
+    // ygg: удержание (pin) — только от ложных замеров при прокрутке. Лента изменилась (новое сообщение, конец хода,
+    // новая строка) — строки и правда могли уменьшиться: удержания снимаются, иначе под ответом оставалась пустая
+    // полоса старой высоты (пользователь, 10.12.2026: «огромные пробелы между сообщениями»).
+    const key = `${items.length}|${items.at(-1)?.id ?? ""}`;
+    if (key !== this.pinKey) { this.pinKey = key; this.pin.clear(); this.trust = new Set(this.shown); } // только строки на экране: дальние при возврате снова под удержанием
     let total = 0;
     const offs = new Array(items.length);
     for (let i = 0; i < items.length; i++) {
@@ -122,7 +127,8 @@ export class Timeline {
       .child(div().w_full().child(row(it)).on_size_change((s, cx) => {
       const old = this.heights.get(it.id);
       const cut = old !== undefined && !whole(this.offsets.get(it.id) ?? 0, old);
-      if (cut && s.height < old) { // обрезана краем: не верим уменьшению
+      const trusted = this.trust?.delete(it.id); // первый замер после изменения ленты — настоящий
+      if (cut && s.height < old && !trusted) { // обрезана краем: не верим уменьшению
         if (this.pin.get(it.id) !== old) { this.pin.set(it.id, old); cx.notify(); }
         return;
       }
