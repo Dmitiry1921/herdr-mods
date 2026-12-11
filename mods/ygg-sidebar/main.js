@@ -102,6 +102,8 @@ const STUB = 14; // середина строки: туда приходит в�
 const PR = { OPEN: ["git-pull-request", "#3fb950", "открыт"], DRAFT: ["git-pull-request-draft", "#9fadbc", "черновик"],
   MERGED: ["git-merge", "#a371f7", "влит"], CLOSED: ["git-pull-request-closed", "#f87168", "закрыт"] };
 const C = { working: "#579dff", blocked: "#e5b45b", done: "#2abb7f", idle: "#9fadbc", error: "#dc4136" }; // error — тон bad Yggdrasil
+// Свой цвет названия сессии (правый клик → «Цвет»): та же палитра, что у проектов в ygg-settings, без серых.
+const SESSION_COLORS = ["#579dff", "#6cc3e0", "#9f8fef", "#e774bb", "#f87168", "#d97757", "#fea362", "#f5cd47", "#b3df72", "#4bce97", "#1f845a", "#ae8e6a"];
 // Машина: доступна зелёный, отвалилась красный, подключается серый.
 const M = { ready: ["#2abb7f", "доступен"], unavailable: ["#f87168", "недоступен"], loading: ["#9fadbc", "подключается"] };
 const RANK = { blocked: 5, error: 4, done: 3, working: 2, idle: 1 }; // ошибка — после «ждёт тебя», выше остального
@@ -165,6 +167,7 @@ export default class YggSidebar extends View {
     this.cfg = { groups: ["Работа", "Личное"], projects: {} };
     this.folded = new Set(loadJSON("ygg.folded", []));
     this.pins = new Set(loadJSON("ygg.pins", [])); // "p:<проект>", "s:<вкладка>"
+    this.colors = loadJSON("ygg.colors", {}); // вкладка -> цвет названия
     this.order = loadJSON("ygg.order", []); // проекты
     this.sorder = loadJSON("ygg.sorder", {}); // проект -> вкладки
     this.groupOf = loadJSON("ygg.groupOf", {});
@@ -830,10 +833,24 @@ export default class YggSidebar extends View {
         .child(item("split-even", "columns-3", "Выровнять панели", "Все панели вкладки в фокусе равной ширины и высоты. Клик — выровнять",
           done(() => exec("sh", ["-c", RUN, SPLIT(), "even"], { timeout: 20000 }))));
     }
+    if (this.view === "color") {
+      const mine = this.colors[tab.id];
+      const pick = (color) => done(() => setShared("ygg.colorCmd", { tab: tab.id, color, n: Date.now() }));
+      return root
+        .child(item("back", "chevron-left", "Цвет", "Клик — назад к меню сессии", (cx) => { this.view = null; cx.notify(); }))
+        .child(line())
+        .child(h_flex().flex_wrap().gap(4).px(6).py(2).children(SESSION_COLORS.map((col) => div().id(`col-${col}`).size(36).flex().items_center().justify_center()
+          .rounded(6).cursor_pointer().hover((st) => st.bg(t.hover)).when(col === mine, (el) => el.bg(t.selected)).on_click((_e, cx) => pick(col)(cx))
+          .child(div().size(16).rounded(8).bg(col)))))
+        .child(line())
+        .child(item("color-none", "x", "Без цвета", "Название обычным цветом. Клик — убрать цвет", pick(null), Boolean(mine)));
+    }
     return root
       .child(item("rename", "pencil", "Переименовать", "Имя сессии в панели. Клик — переименовать", done(() => run("tab.rename", { id: tab.id }))))
       .child(item("pin", "pin", pinned ? "Открепить" : "Закрепить", pinned ? "Сессия наверху панели. Клик — открепить" : "Клик — закрепить наверху панели",
         done(() => setShared("ygg.pinCmd", { key: `s:${tab.id}`, n: Date.now() }))))
+      .child(item("color", "palette", "Цвет", "Название сессии своим цветом, чтобы быстрее найти. Клик — выбрать цвет",
+        (cx) => { this.view = "color"; cx.notify(); }, true, svg(`${ICONS}/chevron-right.svg`).size(12).text_color(this.colors[tab.id] ?? t.dim)))
       .child(line())
       .child(item("fork", "git-branch", "Форк", "Новая сессия с той же перепиской, дальше идёт отдельно. Клик — сделать форк", done(async () => {
         const id = await this.sessionOf(info);
@@ -1108,11 +1125,11 @@ export default class YggSidebar extends View {
       .when(tab.active && s.active, (el) => el.bg(t.selected))
       .when(!(tab.active && s.active), (el) => el.hover((st) => st.bg(t.hover)))
       .on_mouse_down("right", (e) => openOverlay({ mod: "ygg-sidebar", kind: "popup", width: 280,
-        height: !remote && info.kind === "claude" && this.claudeProfiles.length > 1 ? 323 : 291,
+        height: !remote && info.kind === "claude" && this.claudeProfiles.length > 1 ? 351 : 319,
         at: { x: e.position?.x ?? 40, y: e.position?.y ?? 80 }, props: { smenu: { tab: tab.id, space: s.id } } }))
       .on_hover((h, cx) => { this.hovered = h ? pkey : this.hovered === pkey ? null : this.hovered; this.hoverOnly = true; cx.notify(); }), "s", tab.id, flat ? "__pins" : s.name, () => this.open(s, tab, info))
       .child(this.withGlobe(div().flex_none().when(sleeping, (el) => el.opacity(0.55)).child(this.agentIcon(info.kind, t)), remote ? s.machine : null, t))
-      .child(div().flex_1().min_w(0).truncate().text_color(sleeping ? t.dim : t.foreground).child(label(this.tabName(tab, info), info.kind)))
+      .child(div().flex_1().min_w(0).truncate().text_color(this.colors[tab.id] ?? (sleeping ? t.dim : t.foreground)).child(label(this.tabName(tab, info), info.kind)))
       .when(Boolean(profile) && !flat, (el) => el.child(div().max_w(64).truncate().text_size(10).text_color(t.dim).child(profile.name)))
       .when(flat, (el) => el.child(div().flex_none().max_w(90).truncate().text_size(11).text_color(t.dim).child((this.cfg.projects?.[s.name]?.alias) ?? s.name)))
       .children([this.prBadge(`${flat ? "pin" : "ses"}-${tab.id}`, this.prsFor(info.sleepId ?? this.chatSidOf(info.chatId)), t)].filter(Boolean))
@@ -1331,6 +1348,11 @@ export default class YggSidebar extends View {
     // Закрепление из меню сессии (меню — отдельная копия мода): команда через shared.
     const cmd = shared("ygg.pinCmd");
     if (cmd && cmd.n !== this.lastPinCmd && !this.smenu && !this.popup && !this.menu) { this.lastPinCmd = cmd.n; if (cmd.n > (this.bornAt ??= Date.now())) { this.pins.has(cmd.key) ? this.pins.delete(cmd.key) : this.pins.add(cmd.key); save("ygg.pins", [...this.pins]); } }
+    const ccmd = shared("ygg.colorCmd");
+    if (ccmd && ccmd.n !== this.lastColorCmd && !this.smenu && !this.popup && !this.menu) {
+      this.lastColorCmd = ccmd.n;
+      if (ccmd.n > (this.bornAt ??= Date.now())) { if (ccmd.color) this.colors[ccmd.tab] = ccmd.color; else delete this.colors[ccmd.tab]; save("ygg.colors", this.colors); }
+    }
     this.openSignal();
     // ygg: наведение на строку перерисовывает панель, а пересчёт всех сессий и проектов (копия ygg.ext, session()
     // каждой вкладки) дорогой — панель тормозила под курсором (пользователь, 07.12.2026). Перерисовка только от
