@@ -173,7 +173,9 @@ function user(it, c) {
   if (from) tags.push(h_flex().gap(4).items_center().child(icon("message", 11)).child(`from ${from}`));
   else if (it.source === "external") tags.push(div().child("from outside"));
   else if (it.source === "extension") tags.push(div().child("from an extension"));
-  else if (it.source === "queued") tags.push(div().child("queued"));
+  // ygg: в ленте сообщение появляется, только когда агент его уже взял (ждущие — в полосе очереди над полем ввода, там «⏎ сейчас»).
+  // Подпись «queued» читалась как «ещё ждёт» (пользователь, 11.12.2026: «как не ждать очереди и сразу отправить»).
+  else if (it.source === "queued") tags.push(div().id(`midrun-${it.id}`).tooltip("Отправлено, пока агент работал; агент его уже получил").child("во время хода"));
   // картинки видны превью над пузырём: подпись «N image» не нужна, только если превью нет (старый хост без путей)
   if (it.images && !it.imagePaths?.length) tags.push(h_flex().gap(4).items_center().child(icon("image", 11)).child(plural(it.images, "image")));
   // The actions sit left of the bubble, on its last line: no extra height.
