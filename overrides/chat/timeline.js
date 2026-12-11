@@ -12,6 +12,9 @@ import { div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 
 const OVERSCAN = 400;
+// what a row shows: a change here (new text, a tool done, a group opened) may truly shrink it
+const sig = (r) => r.kind === "item" ? `${r.item.text?.length ?? 0}|${r.item.output?.length ?? 0}|${r.item.status ?? ""}|${r.item.streaming ? 1 : 0}`
+  : r.kind === "group" ? `${r.items.length}|${r.items.at(-1)?.status ?? ""}|${r.open ?? ""}` : r.kind;
 const EST = { user: 80, assistant: 120, thinking: 34, tool: 44, notice: 32, custom: 56, group: 40, footer: 32, activity: 38 };
 
 export class Timeline {
@@ -34,9 +37,14 @@ export class Timeline {
     // видимой строки: она и всё выше рисуются низом к нему, ниже — верхом, и размер строки на краю ничего на экране
     // не двигает. Удержание старой высоты (pin, 881e61b) убрано: при настоящем уменьшении оно оставляло пустые полосы
     // (пользователь, 10.12.2026: «огромные пробелы между сообщениями»).
+    // Ложное уменьшение всё же не принимаем: пока у строки тот же текст и та же ширина ленты (hkey), высота только
+    // растёт. Иначе якорная строка, обрезанная сверху, меряла себя то 1078, то 2775 и раскачивала ленту (дамп
+    // c-2a70cf14, 11.12.2026). На раскладку это не влияет (min_h нет), только на расчёт прокрутки: пустых полос нет.
+    this.hkey = new Map();
+    this.viewW = 0;
   }
 
-  unpin() {} // main.js toggle: удержаний больше нет
+  unpin() { this.hkey.clear(); } // main.js toggle: свернуть/раскрыть меняет высоту по-настоящему
 
   h(r) {
     return this.heights.get(r.id) ?? EST[r.kind === "item" ? r.item.kind : r.kind] ?? 60;
@@ -115,6 +123,9 @@ export class Timeline {
     const measured = (it) => div().id(`row-${it.id}`).w_full()
       .child(div().w_full().child(row(it)).on_size_change((s, cx) => {
       const old = this.heights.get(it.id);
+      const key = `${sig(it)}|${this.viewW}`;
+      if (old !== undefined && s.height < old && it.kind !== "activity" && this.hkey.get(it.id) === key) return;
+      this.hkey.set(it.id, key);
       if (old === s.height) return;
       this.heights.set(it.id, s.height);
       this.heightsSeen?.add(it.id, Math.round(s.height));
@@ -124,8 +135,9 @@ export class Timeline {
     }));
     return div().id(this.id).relative().flex_1().min_h(0).w_full().overflow_hidden()
       .on_size_change((s, cx) => {
-        if (s.height === this.viewH) return;
+        if (s.height === this.viewH && s.width === this.viewW) return;
         this.viewH = s.height;
+        this.viewW = s.width;
         cx.notify();
       })
       .on_scroll_wheel((e, cx) => {
