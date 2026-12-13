@@ -309,8 +309,27 @@ export default class YggPanel extends View {
         : a.state === "done" ? svg("mods/workspace-chrome/circle-check.svg").size(14).text_color(GREEN)
         : svg("mods/chat/icons/bot.svg").size(14).text_color(YELLOW);
       const word = run ? "работает" : a.state === "done" ? "готов" : "молчит больше 10 минут, похоже, прерван";
+      const open = this.agentOpen === a.id;
       rows.push(this.row(mark, a.title, div().text_color(t.dim).child(a.ms ? dur(a.ms) : ""), t,
-        `${a.type || "субагент"}${a.depth > 1 ? `, запущен другим субагентом` : ""}: ${word}`));
+        `${a.type || "субагент"}${a.depth > 1 ? `, запущен другим субагентом` : ""}: ${word}. Клик — ${open ? "свернуть" : "модель, аккаунт, задача и шаги"}`)
+        .cursor_pointer().hover((s) => s.bg(t.hover)).rounded(6).mx(6).px(8)
+        .when(open, (el) => el.bg(t.hover))
+        .on_click((_e, cx) => { this.agentOpen = open ? null : a.id; cx.notify(); }));
+      // Раскрытый субагент: то, что видно в его переписке (файл рядом с файлом сессии). Модель — из его ответов,
+      // аккаунт — по папке сессии: субагент идёт в её процессе.
+      if (open) {
+        let n = 0;
+        const line = (label, value, tip) => h_flex().id(`ag-${a.id}-${n++}`).h(20).pl(36).pr(14).gap(6).flex_none().items_center().text_size(12)
+          .child(div().flex_none().w(62).text_color(t.dim).child(label))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(value || "—"))
+          .when(Boolean(tip), (el) => el.tooltip(tip));
+        rows.push(line("Модель", a.model ?? a.asked, a.asked && a.model ? `Запрошена «${a.asked}», отвечает ${a.model}` : null));
+        rows.push(line("Аккаунт", a.account, "Аккаунт Claude сессии: субагент работает в её процессе и пишет переписку в её папку"));
+        rows.push(line("Тип", a.type));
+        rows.push(line("Задача", a.prompt.replace(/\s+/g, " "), a.prompt.slice(0, 1500)));
+        for (const [i, st] of (a.steps ?? []).entries()) rows.push(line(i ? "" : "Шаги", st, st));
+        continue;
+      }
       if (run && a.last) rows.push(h_flex().h(20).pl(36).pr(14).flex_none().items_center().text_size(12).text_color(t.dim)
         .child(div().flex_1().min_w(0).truncate().child(a.last)));
     }

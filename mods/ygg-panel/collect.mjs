@@ -452,22 +452,36 @@ const subagents = [];
 if (agent === "claude" && sessionFile) {
   const dir = path.join(sessionFile.replace(/\.jsonl$/, ""), "subagents");
   let files = []; try { files = fs.readdirSync(dir).filter((x) => x.endsWith(".meta.json")); } catch {}
+  // Аккаунт: субагент идёт в процессе сессии и пишет в её папку, так что он тот, в чьей папке файл сессии.
+  let profs; try { profs = parseProfiles(fs.readFileSync(profilesFile(APP), "utf8")); } catch { profs = [PRIMARY]; }
+  const accId = profileForSession(APP, sessionFile), account = profs.find((p) => p.id === accId)?.name ?? (accId || PRIMARY.name);
   for (const f of files) {
     const m = readJSON(path.join(dir, f)), log = path.join(dir, f.replace(/\.meta\.json$/, ".jsonl"));
     if (!m) continue;
-    let mtime = 0, start = 0, last = null;
+    let mtime = 0, start = 0, last = null, prompt = "", model = null;
+    const steps = []; // последние шаги, новые сверху: для раскрытой строки в панели
     try { mtime = fs.statSync(log).mtimeMs; } catch {}
-    try { start = Date.parse(JSON.parse(fs.readFileSync(log, "utf8").slice(0, 65536).split("\n")[0]).timestamp) || 0; } catch {}
-    if (!m.finished) for (const l of tail(log, 262144).reverse()) {
-      if (!l.includes('"tool_use"')) continue;
+    try {
+      const first = JSON.parse(fs.readFileSync(log, "utf8").slice(0, 65536).split("\n")[0]), c = first.message?.content;
+      start = Date.parse(first.timestamp) || 0;
+      prompt = (typeof c === "string" ? c : (c ?? []).filter((x) => x.type === "text").map((x) => x.text).join("\n")).slice(0, 2000);
+    } catch {}
+    for (const l of tail(log, 262144).reverse()) {
+      if (!l.includes('"assistant"')) continue;
       try {
-        const b = (JSON.parse(l).message?.content ?? []).filter((x) => x.type === "tool_use").at(-1), i = b?.input ?? {};
-        if (b) { last = `${b.name} ${i.description ?? i.command ?? i.file_path ?? i.pattern ?? i.url ?? i.query ?? ""}`.trim().slice(0, 160); break; }
+        const msg = JSON.parse(l).message;
+        model ??= msg?.model ?? null; // реальная модель ответов, а не запрошенная в meta (`sonnet`)
+        for (const b of (msg?.content ?? []).filter((x) => x.type === "tool_use").reverse()) {
+          const i = b.input ?? {};
+          if (steps.length < 6) steps.push(`${b.name} ${i.description ?? i.command ?? i.file_path ?? i.pattern ?? i.url ?? i.query ?? ""}`.trim().slice(0, 160));
+        }
       } catch {}
+      if (model && steps.length >= 6) break;
     }
+    if (!m.finished) last = steps[0] ?? null;
     const state = m.finished ? "done" : Date.now() - mtime < 600000 ? "running" : "stopped";
     subagents.push({ id: f, title: m.description ?? m.agentType ?? "Субагент", type: m.agentType ?? "", depth: m.spawnDepth ?? 1,
-      state, last, start, ms: start ? (state === "running" ? Date.now() : mtime) - start : 0 });
+      state, last, start, prompt, model, asked: m.model ?? null, account, steps, ms: start ? (state === "running" ? Date.now() : mtime) - start : 0 });
   }
   subagents.sort((a, b) => (b.state === "running") - (a.state === "running") || b.start - a.start);
 }
