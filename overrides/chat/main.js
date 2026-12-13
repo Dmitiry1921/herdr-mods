@@ -1358,6 +1358,18 @@ export default class HerdrChat extends View {
     return shared(PROFILES_KEY)?.find((p) => p.id === id) ?? (id ? { id, name: "Аккаунт Claude" } : PRIMARY);
   }
 
+  // ygg: под каким аккаунтом работают субагенты (пользователь, 13.12.2026: «чтобы я видел и мог контролировать»).
+  // Субагент Claude Code идёт в процессе своей сессии и пишет переписку в её папку (<папка аккаунта>/projects/…/
+  // <сессия>/subagents), так что аккаунт — тот, в чьей папке лежит файл сессии, а не выбранный в чате. Разошлись
+  // (файл у одного аккаунта, выбран другой) — `ok: false`, карточка показывает это предупреждением.
+  subagentAccount() {
+    const file = this.store.state.sessionFile;
+    if (this.providerId() !== "claude" || props()?.remote || !file) return null;
+    const id = profileForSession(appHome(), file);
+    const p = shared(PROFILES_KEY)?.find((x) => x.id === id) ?? (id ? { id, name: id } : PRIMARY);
+    return { name: p.name, dir: file.split("/projects/")[0], ok: id === (this.claudeAccountId() || "") };
+  }
+
   openClaudeAccountPicker(cx) {
     const account = this.claudeAccount();
     if (!account || this.switchingClaude) return;
@@ -2588,6 +2600,7 @@ export default class HerdrChat extends View {
   ctx(t) {
     return {
       t, mono: monoFont(), expanded: this.expanded, full: this.full, cwd: this.cwd, colW: this.colW(), now: Date.now(),
+      subAccount: this.subagentAccount(),
       linkBase: () => this.linkBase(),
       codeBg: t.background, line: alpha(t.border, 0.7), hover: this.hover, activity: this.activity(), lastTool: this.lastTool(),
       codeView: (key) => this.codeViews.get(key)?.entity ?? null,

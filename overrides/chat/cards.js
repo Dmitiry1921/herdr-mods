@@ -488,6 +488,11 @@ function agentCard(it, d, c) {
     .child(div().flex_none().text_size(12.5).text_color(t.muted).child("Agent"))
     .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(d.description || it.title || it.name))
     .when(Boolean(d.agentType), (e) => e.child(chip(d.agentType, t.muted, t)))
+    .when(Boolean(c.subAccount), (e) => e.child(div().id(`agent-acc-${it.id}`).flex_none()
+      .tooltip(c.subAccount.ok
+        ? `Субагент работает под аккаунтом Claude «${c.subAccount.name}»: в процессе этой сессии, переписка в ${c.subAccount.dir}`
+        : `Внимание: сессия, а с ней и субагент, работает под аккаунтом «${c.subAccount.name}» (${c.subAccount.dir}), а в чате выбран другой`)
+      .child(chip(c.subAccount.ok ? c.subAccount.name : `⚠ ${c.subAccount.name}`, c.subAccount.ok ? t.muted : t.ansi3, t))))
     .child(h_flex().flex_none().gap(4).items_center().text_size(11.5).text_color(t.dim)
       .child(plural(kids.length, "step")).child(icon(open ? "chevron-down" : "chevron-right", 11)))
     .when(it.durationMs != null && it.durationMs >= 1000, (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(it.durationMs))))
