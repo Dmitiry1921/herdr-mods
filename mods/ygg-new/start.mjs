@@ -1,11 +1,11 @@
-// ygg-new: первый ход нового чата herdr-chat. node start.mjs <chat> <model|""> <mode> <text> [<картинки JSON>]
+// ygg-new: первый ход нового чата herdr-chat. node start.mjs <chat> <model|""> <mode> <text> [<картинки JSON>] [<effort>]
 // Ждёт, пока хост чата запишет своё состояние, подключается по WebSocket с его токеном,
 // ставит модель и режим и отправляет текст. Итог — строка JSON в stdout.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const [, , chat, model, mode, text, imagesArg] = process.argv;
+const [, , chat, model, mode, text, imagesArg, effort] = process.argv;
 let images = [];
 try { images = JSON.parse(imagesArg || "[]").filter((x) => typeof x === "string"); } catch {}
 const file = path.join(os.homedir(), ".config/herdr-app/data/herdr-chat/chats", `${chat}.json`);
@@ -59,11 +59,14 @@ if (model) {
   if (hit) { req1("set_model", { provider: hit.provider, modelId: hit.id }); for (let i = 0; i < 20 && modelNow !== hit.id; i++) await sleep(250); }
   out.steps.model = hit ? modelNow === hit.id : `нет в списке: ${all.map((m) => m.id).join(", ")}`;
 }
+// Уровень рассуждений — после модели: у Codex список уровней свой у каждой модели.
+if (effort) out.steps.effort = (await req("set_thinking", { level: effort })).ok;
 if (mode) out.steps.mode = (await req("set_permission_mode", { mode })).ok;
 // send тоже не отвечает: отправляем один раз (повтор задвоит задание) и ждём сообщение в чате.
 if (text || images.length) { req1("send", { text: text ?? "", ...(images.length ? { images } : {}) }); for (let i = 0; i < 40 && !sent; i++) await sleep(250); out.steps.send = sent; }
 // У Codex агент поднимается с первым сообщением: режим, не вставший до него, ставим после.
 if (mode && !out.steps.mode) out.steps.mode = (await req("set_permission_mode", { mode })).ok;
+if (effort && !out.steps.effort) out.steps.effort = (await req("set_thinking", { level: effort })).ok;
 ws.onclose = null; ws.close();
 process.stdout.write(JSON.stringify(out));
 process.exit(0);

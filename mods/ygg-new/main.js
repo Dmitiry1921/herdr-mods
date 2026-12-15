@@ -41,6 +41,12 @@ const CLAUDE_MODELS = [
   { id: "sonnet", name: "Sonnet 5.5" },
   { id: "haiku", name: "Haiku 5.5" },
 ];
+// Уровень рассуждений (effort): у Claude один список (claude --effort), у Codex — свой у каждой модели (models_cache.json).
+// Пустой id — как в настройках агента. У DeepSeek выбора здесь нет.
+const EFFORT_NAMES = { low: "Низкий", medium: "Средний", high: "Высокий", xhigh: "Очень высокий", max: "Максимум", ultra: "Ultra" };
+const EFFORT_TIPS = { low: "Быстрые ответы, мало рассуждений", medium: "Баланс скорости и глубины", high: "Глубже для сложных задач",
+  xhigh: "Ещё глубже", max: "Максимальная глубина", ultra: "Максимальная глубина и сам раздаёт задачи субагентам" };
+const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 // Пояснения моделей Codex приходят по-английски (~/.codex/models_cache.json): известные переводим, новые остаются как есть.
 const RU = {
   "Fast, go-to model for coding and everyday work.": "Быстрая основная модель для кода и повседневной работы",
@@ -118,6 +124,7 @@ export default class YggNew extends View {
     this.claudeProfile = "";
     this.claudeProfiles = [PRIMARY];
     this.model = 0;
+    this.effort = ""; // уровень рассуждений, "" — как в настройках агента
     this.mode = "auto";
     this.cur = { title: p.title, icon: p.icon, color: p.color }; // подпись проекта; выбор в списке её меняет
     this.cfg = {}; this.known = {};
@@ -145,7 +152,9 @@ export default class YggNew extends View {
       try {
         const cache = JSON.parse(await fs.readFile(`${appHome().replace(/\/\.config\/herdr-app\/?$/, "")}/.codex/models_cache.json`, "utf8"));
         const list = (cache.models ?? cache).filter((m) => m.visibility !== "hide");
-        this.codexModels = [{ id: "", name: "По умолчанию", tip: "Как в настройках Codex" }, ...list.map((m) => ({ id: m.slug, name: m.display_name ?? m.slug, tip: RU[m.description] ?? m.description ?? "" }))];
+        const lv = (m) => (m.supported_reasoning_levels ?? []).map((x) => x.effort).filter(Boolean);
+        this.codexModels = [{ id: "", name: "По умолчанию", tip: "Как в настройках Codex", efforts: [...new Set(list.flatMap(lv))] },
+          ...list.map((m) => ({ id: m.slug, name: m.display_name ?? m.slug, tip: RU[m.description] ?? m.description ?? "", efforts: lv(m) }))];
       } catch {}
       // Проекты как в боковой панели: настройки (алиас, иконка, цвет) и проекты без открытых пространств.
       try { this.cfg = JSON.parse(await fs.readFile(`${appHome()}/data/ygg-sidebar/projects.json`, "utf8")); } catch {}
@@ -156,7 +165,9 @@ export default class YggNew extends View {
         const models = this.models();
         this.model = Math.max(0, models.findIndex((m) => m.id === last.models?.[this.agent]));
         this.lastModels = last.models ?? {};
-      } catch { this.lastModels = {}; }
+        this.lastEfforts = last.efforts ?? {};
+        this.effort = this.efforts().includes(this.lastEfforts[this.agent]) ? this.lastEfforts[this.agent] : "";
+      } catch { this.lastModels = {}; this.lastEfforts = {}; }
       this.applyAccount();
       cx.notify();
     });
@@ -168,6 +179,7 @@ export default class YggNew extends View {
     this.claudeProfile = accountFor(this.cfg, this.claudeProfiles, this.spaces().map((s) => s.name)).id;
   }
 
+  efforts() { return this.agent === "claude" ? CLAUDE_EFFORTS : this.agent === "codex" ? this.models()[this.model]?.efforts ?? [] : []; }
   models() { return this.agent === "claude" ? CLAUDE_MODELS : this.agent === "deepseek" ? DEEPSEEK_MODELS : this.codexModels; }
   spaces() { return this.sel ?? this.ids.map((id) => spaces().find((s) => s.id === id)).filter(Boolean); }
   machine() { return this.targetMachine === undefined ? this.spaces()[0]?.machine ?? null : this.targetMachine; }
@@ -236,6 +248,7 @@ export default class YggNew extends View {
   setAgent(id) {
     this.agent = id;
     this.model = Math.max(0, this.models().findIndex((m) => m.id === this.lastModels?.[id]));
+    this.effort = this.efforts().includes(this.lastEfforts?.[id]) ? this.lastEfforts[id] : "";
     if (!MODES.find((m) => m.key === this.mode)?.[id]) this.mode = "auto";
   }
 
@@ -389,7 +402,9 @@ export default class YggNew extends View {
         Object.assign(sp, { id, absent: false });
       }
       await fs.mkdir(`${appHome()}/data/ygg-new`, { recursive: true });
-      await fs.writeFile(PREF(), JSON.stringify({ agent: this.agent, mode: this.mode, worktree: this.worktree, models: { ...this.lastModels, [this.agent]: model } }));
+      const effort = this.efforts().includes(this.effort) ? this.effort : "";
+      await fs.writeFile(PREF(), JSON.stringify({ agent: this.agent, mode: this.mode, worktree: this.worktree, models: { ...this.lastModels, [this.agent]: model },
+        efforts: { ...this.lastEfforts, [this.agent]: effort } }));
       // Codex на сервере тоже чатом: хост чата здесь, ход идёт в демоне Codex на сервере и доживает, пока Mac спит.
       if (!on || this.agent === "codex") {
         const chat = `c-${randomBytes(4).toString("hex")}`;
@@ -402,10 +417,10 @@ export default class YggNew extends View {
         if (props()?.split) run("pane.split", { ...props().split, mod: "chat", props: cp });
         else run("tab.new", { space: here, name, mod: "chat", props: cp });
         await dropBlankTabs(here);
-        exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/start.mjs`, chat, model, mode[this.agent] ?? "", text, JSON.stringify(images)], { timeout: 90000 }).catch(() => {});
+        exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/start.mjs`, chat, model, mode[this.agent] ?? "", text, JSON.stringify(images), effort], { timeout: 90000 }).catch(() => {});
       } else {
         // Сюда доходит только Claude: Codex и на сервере открывается чатом.
-        const argv = ["claude", ...(model ? ["--model", model] : []), "--permission-mode", mode.claude, text];
+        const argv = ["claude", ...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : []), "--permission-mode", mode.claude, text];
         const av = ["sh", "-c", 'cd "$0" && exec "$@"', cwd, ...argv];
         if (props()?.split) run("pane.split", { ...props().split, argv: av });
         else run("tab.new", { space: sp.id, name, argv: av });
@@ -472,7 +487,10 @@ export default class YggNew extends View {
             (it) => this.setAgent(it.key), t, { on: true, anchor: "bottom_right", width: 260 }))
           .child(this.picker("model", null, models[this.model]?.name ?? "По умолчанию", "Модель",
             models.map((m, i) => ({ key: i, name: m.name, tip: m.tip })), this.model,
-            (it) => { this.model = it.key; }, t, { on: true, anchor: "bottom_right", width: 340 }))
+            (it) => { this.model = it.key; if (!this.efforts().includes(this.effort)) this.effort = ""; }, t, { on: true, anchor: "bottom_right", width: 340 }))
+          .when(this.efforts().length > 0, (el) => el.child(this.picker("effort", null, this.effort ? EFFORT_NAMES[this.effort] ?? this.effort : "Рассуждения", "Уровень рассуждений",
+            [{ key: "", name: "По умолчанию", tip: "Как в настройках агента" }, ...this.efforts().map((e) => ({ key: e, name: EFFORT_NAMES[e] ?? e, tip: EFFORT_TIPS[e] ?? e }))], this.effort,
+            (it) => { this.effort = it.key; }, t, { on: Boolean(this.effort), anchor: "bottom_right", width: 300 })))
           .child(h_flex().id("dictate").size(32).rounded_full().items_center().justify_center().cursor_pointer()
             .when(this.dict === "rec", (e) => e.bg(t.hover).text_color(RED).loop("opacity", { from: 0.55, to: 1, period: 1100 }))
             .when(this.dict !== "rec", (e) => e.text_color(this.dictErr ? RED : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
