@@ -1374,12 +1374,13 @@ export default class HerdrChat extends View {
   // ygg: настройки, с которыми реально работает субагент (пользователь, 15.12.2026: «не понятно, какие настройки
   // выставлены: уровень ризонинга, модель»). Из его файлов: <сессия>/subagents/agent-*.meta.json (по toolUseId вызова
   // Agent — тип и запрошенная модель) и последний ответ в agent-*.jsonl рядом (модель и effort, с которыми он шёл).
-  // Пока субагент работает — перечитывается раз в 10 с.
-  subagentSettings(callId, running) {
+  // Пока субагент не закончил (в meta нет finished) — перечитывается раз в 10 с: фоновый субагент отдаёт результат
+  // вызова сразу, карточка «готова», а модель и effort появляются с его первым ответом позже.
+  subagentSettings(callId) {
     const file = this.store.state.sessionFile;
     if (!callId || !file || this.providerId() !== "claude" || props()?.remote) return null;
     const got = (this.subSettings ??= new Map()).get(callId);
-    if (!got || (running && Date.now() - got.at > 10000)) {
+    if (!got || (!got.v?.finished && Date.now() - got.at > 10000)) {
       this.subSettings.set(callId, { at: Date.now(), v: got?.v ?? null });
       (this.subWanted ??= new Set()).add(callId);
     }
@@ -1398,7 +1399,8 @@ export default class HerdrChat extends View {
           const [meta, last] = (await exec("sh", ["-c", sh, dir, id], { timeout: 10000 })).stdout.split("\n");
           if (!meta) continue;
           const m = JSON.parse(meta), r = last ? JSON.parse(last) : {};
-          this.subSettings.set(id, { at: Date.now(), v: { model: r.message?.model ?? null, asked: m.model ?? null, effort: r.effort ?? null, type: m.agentType ?? null } });
+          this.subSettings.set(id, { at: Date.now(), v: { model: r.message?.model ?? null, asked: m.model ?? null, effort: r.effort ?? null, askedEffort: m.effort ?? null,
+            type: m.agentType ?? null, finished: Boolean(m.finished) } });
         } catch {}
       }
       cx.notify();
@@ -2635,7 +2637,7 @@ export default class HerdrChat extends View {
   ctx(t) {
     return {
       t, mono: monoFont(), expanded: this.expanded, full: this.full, cwd: this.cwd, colW: this.colW(), now: Date.now(),
-      subAccount: this.subagentAccount(), subSettings: (id, running) => this.subagentSettings(id, running),
+      subAccount: this.subagentAccount(), subSettings: (id) => this.subagentSettings(id),
       linkBase: () => this.linkBase(),
       codeBg: t.background, line: alpha(t.border, 0.7), hover: this.hover, activity: this.activity(), lastTool: this.lastTool(),
       codeView: (key) => this.codeViews.get(key)?.entity ?? null,
