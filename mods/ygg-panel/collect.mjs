@@ -458,7 +458,7 @@ if (agent === "claude" && sessionFile) {
   for (const f of files) {
     const m = readJSON(path.join(dir, f)), log = path.join(dir, f.replace(/\.meta\.json$/, ".jsonl"));
     if (!m) continue;
-    let mtime = 0, start = 0, last = null, prompt = "", model = null;
+    let mtime = 0, start = 0, last = null, prompt = "", model = null, effort = null;
     const steps = []; // последние шаги, новые сверху: для раскрытой строки в панели
     try { mtime = fs.statSync(log).mtimeMs; } catch {}
     try {
@@ -469,19 +469,20 @@ if (agent === "claude" && sessionFile) {
     for (const l of tail(log, 262144).reverse()) {
       if (!l.includes('"assistant"')) continue;
       try {
-        const msg = JSON.parse(l).message;
+        const rec = JSON.parse(l), msg = rec.message;
         model ??= msg?.model ?? null; // реальная модель ответов, а не запрошенная в meta (`sonnet`)
+        effort ??= rec.effort ?? null; // уровень рассуждений, с которым шёл ответ
         for (const b of (msg?.content ?? []).filter((x) => x.type === "tool_use").reverse()) {
           const i = b.input ?? {};
           if (steps.length < 6) steps.push(`${b.name} ${i.description ?? i.command ?? i.file_path ?? i.pattern ?? i.url ?? i.query ?? ""}`.trim().slice(0, 160));
         }
       } catch {}
-      if (model && steps.length >= 6) break;
+      if (model && effort && steps.length >= 6) break;
     }
     if (!m.finished) last = steps[0] ?? null;
     const state = m.finished ? "done" : Date.now() - mtime < 600000 ? "running" : "stopped";
     subagents.push({ id: f, title: m.description ?? m.agentType ?? "Субагент", type: m.agentType ?? "", depth: m.spawnDepth ?? 1,
-      state, last, start, prompt, model, asked: m.model ?? null, account, steps, ms: start ? (state === "running" ? Date.now() : mtime) - start : 0 });
+      state, last, start, prompt, model, effort, asked: m.model ?? null, account, steps, ms: start ? (state === "running" ? Date.now() : mtime) - start : 0 });
   }
   subagents.sort((a, b) => (b.state === "running") - (a.state === "running") || b.start - a.start);
 }

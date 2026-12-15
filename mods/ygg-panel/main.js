@@ -324,6 +324,7 @@ export default class YggPanel extends View {
           .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(value || "—"))
           .when(Boolean(tip), (el) => el.tooltip(tip));
         rows.push(line("Модель", a.model ?? a.asked, a.asked && a.model ? `Запрошена «${a.asked}», отвечает ${a.model}` : null));
+        rows.push(line("Рассуждения", a.effort, "Уровень рассуждений (effort), с которым шёл последний ответ субагента"));
         rows.push(line("Аккаунт", a.account, "Аккаунт Claude сессии: субагент работает в её процессе и пишет переписку в её папку"));
         rows.push(line("Тип", a.type));
         rows.push(line("Задача", a.prompt.replace(/\s+/g, " "), a.prompt.slice(0, 1500)));

@@ -460,6 +460,7 @@ export default class HerdrChat extends View {
     if (this.svgWanted?.size) this.loadSizes(cx);
     if (this.mediaWanted?.size) this.loadMedia(cx);
     if (this.thumbJobs?.length) this.loadThumbs(cx);
+    if (this.subWanted?.size) this.loadSubSettings(cx);
     if (Date.now() - (this.sweptAt ?? 0) > 30000) this.sweepOrphans(cx);
     // Elapsed seconds (thinking, the activity line) while Pi works: data, once a second.
     const sec = Math.floor(Date.now() / 1000);
@@ -1368,6 +1369,40 @@ export default class HerdrChat extends View {
     const id = profileForSession(appHome(), file);
     const p = shared(PROFILES_KEY)?.find((x) => x.id === id) ?? (id ? { id, name: id } : PRIMARY);
     return { name: p.name, dir: file.split("/projects/")[0], ok: id === (this.claudeAccountId() || "") };
+  }
+
+  // ygg: настройки, с которыми реально работает субагент (пользователь, 15.12.2026: «не понятно, какие настройки
+  // выставлены: уровень ризонинга, модель»). Из его файлов: <сессия>/subagents/agent-*.meta.json (по toolUseId вызова
+  // Agent — тип и запрошенная модель) и последний ответ в agent-*.jsonl рядом (модель и effort, с которыми он шёл).
+  // Пока субагент работает — перечитывается раз в 10 с.
+  subagentSettings(callId, running) {
+    const file = this.store.state.sessionFile;
+    if (!callId || !file || this.providerId() !== "claude" || props()?.remote) return null;
+    const got = (this.subSettings ??= new Map()).get(callId);
+    if (!got || (running && Date.now() - got.at > 10000)) {
+      this.subSettings.set(callId, { at: Date.now(), v: got?.v ?? null });
+      (this.subWanted ??= new Set()).add(callId);
+    }
+    return got?.v ?? null;
+  }
+
+  loadSubSettings(cx) {
+    const want = [...this.subWanted], dir = `${this.store.state.sessionFile.replace(/\.jsonl$/, "")}/subagents`;
+    this.subWanted.clear();
+    // $0 — папка subagents, $1 — id вызова Agent: meta строкой, потом последний ответ субагента.
+    const sh = 'm=$(grep -l "\\"toolUseId\\":\\"$1\\"" "$0"/*.meta.json 2>/dev/null | head -1); [ -n "$m" ] || exit 0; ' +
+      'tr -d "\\n" < "$m"; echo; tail -c 262144 "${m%.meta.json}.jsonl" | grep \'"type":"assistant"\' | tail -1';
+    cx.spawn(async (cx) => {
+      for (const id of want) {
+        try {
+          const [meta, last] = (await exec("sh", ["-c", sh, dir, id], { timeout: 10000 })).stdout.split("\n");
+          if (!meta) continue;
+          const m = JSON.parse(meta), r = last ? JSON.parse(last) : {};
+          this.subSettings.set(id, { at: Date.now(), v: { model: r.message?.model ?? null, asked: m.model ?? null, effort: r.effort ?? null, type: m.agentType ?? null } });
+        } catch {}
+      }
+      cx.notify();
+    });
   }
 
   openClaudeAccountPicker(cx) {
@@ -2600,7 +2635,7 @@ export default class HerdrChat extends View {
   ctx(t) {
     return {
       t, mono: monoFont(), expanded: this.expanded, full: this.full, cwd: this.cwd, colW: this.colW(), now: Date.now(),
-      subAccount: this.subagentAccount(),
+      subAccount: this.subagentAccount(), subSettings: (id, running) => this.subagentSettings(id, running),
       linkBase: () => this.linkBase(),
       codeBg: t.background, line: alpha(t.border, 0.7), hover: this.hover, activity: this.activity(), lastTool: this.lastTool(),
       codeView: (key) => this.codeViews.get(key)?.entity ?? null,

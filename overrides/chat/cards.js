@@ -482,12 +482,17 @@ function agentCard(it, d, c) {
   const kids = (c.children?.get(it.id) ?? []).filter((k) => k.kind !== "assistant" || k.text?.trim());
   const open = c.expanded.has(`kids:${it.id}`);
   const live = open ? [] : cardLive(it, c.children);
+  const set = c.subSettings?.(it.toolCallId, it.status !== "done" && it.status !== "error");
   const head = h_flex().id(`agent-${it.id}`).h(34).px(10).gap(8).items_center().cursor_pointer()
     .hover((s) => s.bg(t.hover)).on_click((_e, cx) => c.toggle(`kids:${it.id}`, cx))
     .child(icon("bot", 13).text_color(t.dim))
     .child(div().flex_none().text_size(12.5).text_color(t.muted).child("Agent"))
     .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(d.description || it.title || it.name))
     .when(Boolean(d.agentType), (e) => e.child(chip(d.agentType, t.muted, t)))
+    .when(Boolean(set?.model || set?.asked), (e) => e.child(div().id(`agent-set-${it.id}`).flex_none()
+      .tooltip([`Модель: ${set.model ?? "ещё не ответил"}${set.asked && set.asked !== set.model ? ` (запрошена «${set.asked}»)` : ""}`,
+        `Рассуждения (effort): ${set.effort ?? "ещё не ответил"}`, set.type ? `Тип: ${set.type}` : null].filter(Boolean).join("\n"))
+      .child(chip([(set.model ?? set.asked).replace(/^claude-/, ""), set.effort].filter(Boolean).join(" · "), t.muted, t))))
     .when(Boolean(c.subAccount), (e) => e.child(div().id(`agent-acc-${it.id}`).flex_none()
       .tooltip(c.subAccount.ok
         ? `Субагент работает под аккаунтом Claude «${c.subAccount.name}»: в процессе этой сессии, переписка в ${c.subAccount.dir}`
