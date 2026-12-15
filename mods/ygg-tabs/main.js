@@ -29,8 +29,10 @@ function label(tab, lead) {
 }
 
 export default class Tabs extends View {
-  init() {
+  init(_p, cx) {
     this.pressed = null;
+    // Ждём конца хода (кнопка «Откроется после хода…»): проверять и без событий окна — конец хода виден по файлу.
+    cx.timer.every(2000, (cx) => { if (this.after || this.ended) cx.notify(); });
     this.scroll = ScrollHandle.new();
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
@@ -111,7 +113,25 @@ export default class Tabs extends View {
     // лимит) — можно: чат продолжит ту же сессию, открытый в терминале диалог пропадёт (пользователь, 07.12.2026:
     // кнопка гасла на диалоге «Autocompact» и на «weekly limit»). Состояние — у самого терминала (terminals(): слово).
     const st = (typeof term.status === "string" ? term.status : term.status?.state) ?? cur.status;
-    return { kind, id, cwd: term.cwd, file: this.hist[id], busy: st === "working", asking: st === "blocked", address: term.address };
+    const busy = st === "working" && !(kind === "claude" && this.turnEnded(this.hist[id]));
+    return { kind, id, cwd: term.cwd, file: this.hist[id], busy, asking: st === "blocked", address: term.address };
+  }
+
+  // Herdr держит «работает», пока у Claude Code жива фоновая команда («1 shell still running»), хотя ход кончился:
+  // кнопка «Откроется после хода…» так и не открывала чат (пользователь, 15.12.2026). Конец хода — по файлу сессии:
+  // последняя запись хода `system turn_duration` или ответ со stop_reason end_turn. Перечитывается раз в 3 с.
+  turnEnded(file) {
+    if (!file) return false;
+    const e = (this.ended ??= {})[file];
+    if (!e || Date.now() - e.at > 3000) {
+      this.ended[file] = { at: Date.now(), v: e?.v ?? false };
+      exec("sh", ["-c", `tail -c 262144 "$0" | grep -E '"type":"(user|assistant|system)"' | tail -1`, file]).then((r) => {
+        let v = false;
+        try { const x = JSON.parse(r.stdout); v = (x.type === "system" && x.subtype === "turn_duration") || (x.type === "assistant" && x.message?.stop_reason === "end_turn"); } catch {}
+        this.ended[file] = { at: Date.now(), v };
+      }).catch(() => {});
+    }
+    return e?.v ?? false;
   }
 
   toChat(p) {
@@ -127,7 +147,7 @@ export default class Tabs extends View {
     const term = terminals().find((x) => x.labels?.["herdr.tab"] === p.tab && x.state === "live" && x.labels?.["herdr-chat.role"] !== "host");
     if (!term) { this.after = null; return; }
     const st = typeof term.status === "string" ? term.status : term.status?.state;
-    if (st === "working") return;
+    if (st === "working" && !(p.kind === "claude" && this.turnEnded(p.file))) return;
     this.after = null;
     Promise.resolve().then(() => this.toChat(p));
   }
