@@ -187,13 +187,20 @@ export default class YggNew extends View {
   // и новый чат открывался в несуществующей папке (пользователь, 17.12.2026: avia-worktrees/AVIA-14123). Пока папки
   // проверяются (checkDirs), — первое, как раньше.
   selectedSpace() {
-    const here = this.spaces().filter((s) => (s.machine ?? null) === this.machine());
-    return here.find((s) => !this.missing?.[`${s.machine ?? ""}|${s.folder}`]) ?? here[0];
+    const all = this.candidates();
+    return all.find((s) => !this.missing?.[`${s.machine ?? ""}|${s.folder}`]) ?? all[0];
+  }
+  // Пространства на выбранной машине: переданные окну, за ними — остальные того же проекта. Окно открывается
+  // с одним пространством (где ты сейчас), и если его папки нет, выбирать было не из чего (17.12.2026).
+  candidates() {
+    const m = this.machine(), here = this.spaces().filter((s) => (s.machine ?? null) === m);
+    const proj = here.length ? this.projects().find((p) => p.ss.some((s) => here.some((h) => (h.id && h.id === s.id) || h.folder === s.folder))) : null;
+    return [...here, ...(proj?.ss ?? []).filter((s) => (s.machine ?? null) === m && !here.some((h) => h.folder === s.folder))];
   }
   checkDirs(cx) {
     this.missing ??= {};
     this.dirChecked ??= new Set();
-    for (const sp of this.spaces()) {
+    for (const sp of this.candidates()) {
       const key = `${sp.machine ?? ""}|${sp.folder}`;
       if (!sp.folder || this.dirChecked.has(key)) continue;
       this.dirChecked.add(key);
