@@ -169,6 +169,7 @@ export default class YggNew extends View {
         this.effort = this.efforts().includes(this.lastEfforts[this.agent]) ? this.lastEfforts[this.agent] : "";
       } catch { this.lastModels = {}; this.lastEfforts = {}; }
       this.applyAccount();
+      this.loaded = true; // known.json прочитан: можно искать папку проекта
       cx.notify();
     });
   }
@@ -183,32 +184,28 @@ export default class YggNew extends View {
   models() { return this.agent === "claude" ? CLAUDE_MODELS : this.agent === "deepseek" ? DEEPSEEK_MODELS : this.codexModels; }
   spaces() { return this.sel ?? this.ids.map((id) => spaces().find((s) => s.id === id)).filter(Boolean); }
   machine() { return this.targetMachine === undefined ? this.spaces()[0]?.machine ?? null : this.targetMachine; }
-  // Пространство проекта на выбранной машине, папка которого есть: у проекта остаются пространства удалённых worktree,
-  // и новый чат открывался в несуществующей папке (пользователь, 17.12.2026: avia-worktrees/AVIA-14123). Пока папки
-  // проверяются (checkDirs), — первое, как раньше.
+  // Пространство проекта на выбранной машине, с папкой проекта (projectDir), а не той, с которой его когда-то открыли.
   selectedSpace() {
-    const all = this.candidates();
-    return all.find((s) => !this.missing?.[`${s.machine ?? ""}|${s.folder}`]) ?? all[0];
+    const sp = this.spaces().find((s) => (s.machine ?? null) === this.machine());
+    const dir = sp && this.dirs?.[`${sp.machine ?? ""}|${sp.folder}`];
+    return dir && dir !== sp.folder ? { ...sp, folder: dir } : sp;
   }
-  // Пространства на выбранной машине: переданные окну, за ними — остальные того же проекта. Окно открывается
-  // с одним пространством (где ты сейчас), и если его папки нет, выбирать было не из чего (17.12.2026).
-  candidates() {
-    const m = this.machine(), here = this.spaces().filter((s) => (s.machine ?? null) === m);
-    const proj = here.length ? this.projects().find((p) => p.ss.some((s) => here.some((h) => (h.id && h.id === s.id) || h.folder === s.folder))) : null;
-    return [...here, ...(proj?.ss ?? []).filter((s) => (s.machine ?? null) === m && !here.some((h) => h.folder === s.folder))];
+  // Папка проекта: пространство могли открыть из worktree задачи, и все новые сессии вставали туда, а после удаления
+  // worktree не открывались вовсе (avia → avia-worktrees/AVIA-14123, пользователь, 17.12.2026). Первая существующая:
+  // основной чекаут (X-worktrees/… → X), папка проекта из боковой панели (known.json), папка самого пространства.
+  // null — ни одной нет; проверить не удалось (сервер не отвечает) — папка пространства, как есть.
+  async projectDir(sp) {
+    const known = this.known[sp.name];
+    const list = [sp.folder.replace(/-worktrees\/.*$/, ""), (known?.machine ?? null) === (sp.machine ?? null) ? known?.folder : null, sp.folder].filter(Boolean);
+    const r = await exec("sh", ["-c", 'for d; do [ -d "$d" ] && { printf %s "$d"; exit 0; }; done; exit 3', "sh", ...new Set(list)], { on: sp.machine ?? null, timeout: 15000 }).catch(() => null);
+    return r?.code === 0 ? r.stdout.trim() : r?.code === 3 ? null : sp.folder;
   }
-  checkDirs(cx) {
-    this.missing ??= {};
-    this.dirChecked ??= new Set();
-    for (const sp of this.candidates()) {
-      const key = `${sp.machine ?? ""}|${sp.folder}`;
-      if (!sp.folder || this.dirChecked.has(key)) continue;
-      this.dirChecked.add(key);
-      cx.spawn(async (cx) => {
-        const r = await exec("test", ["-d", sp.folder], { on: sp.machine ?? null, timeout: 15000 }).catch(() => null);
-        if (r && r.code !== 0) { this.missing[key] = true; cx.notify(); }
-      });
-    }
+  checkDir(cx) {
+    const sp = this.spaces().find((s) => (s.machine ?? null) === this.machine());
+    const key = `${sp?.machine ?? ""}|${sp?.folder}`;
+    if (!sp?.folder || !this.loaded || key in (this.dirs ??= {})) return;
+    this.dirs[key] = null;
+    cx.spawn(async (cx) => { this.dirs[key] = await this.projectDir(sp); cx.notify(); });
   }
   // false — точно не репозиторий; пока проверка идёт или упала — считаем, что можно.
   isGit(sp) { return this.git[`${sp?.machine ?? ""}|${sp?.folder}`] !== false; }
@@ -397,7 +394,7 @@ export default class YggNew extends View {
 
   async launch(cx) {
     const text = this.input.value().trim();
-    const sp = this.selectedSpace();
+    let sp = this.selectedSpace();
     const images = [...this.images];
     if ((!text && !images.length) || !sp || this.busy) return;
     this.busy = true; this.error = null; cx.notify();
@@ -408,9 +405,10 @@ export default class YggNew extends View {
     try {
       if (on && this.agent === "deepseek") throw new Error("DeepSeek запускается только на этом Mac");
       if (on && this.agent === "claude" && images.length) throw new Error("Claude на сервере идёт терминалом: картинки туда не передать");
-      // Папки нет (удалён worktree, а пространство осталось) — не открывать чат, который не запустится.
-      const has = await exec("test", ["-d", sp.folder], { on, timeout: 15000 }).catch(() => null);
-      if (has && has.code !== 0) throw new Error(`Папки ${sp.folder} нет (удалён worktree?). Выбери другой проект или папку`);
+      // Enter мог успеть раньше проверки в окне (checkDir): папку проекта находим и здесь.
+      const dir = await this.projectDir(sp);
+      if (!dir) throw new Error(`Папки ${sp.folder} нет, и основной папки проекта тоже. Выбери другой проект`);
+      if (dir !== sp.folder) sp = { ...sp, folder: dir };
       // Worktree до пространства: новое пространство приходит с пустой вкладкой «1», и она стояла, пока шёл git worktree add.
       let cwd = sp.folder;
       if (this.worktree && this.isGit(sp)) {
@@ -467,7 +465,7 @@ export default class YggNew extends View {
     const t = theme();
     const p = this.cur;
     const sp = this.selectedSpace();
-    this.checkDirs(cx);
+    this.checkDir(cx);
     this.checkGit(sp, cx);
     const machine = this.machine();
     const hosts = machines().filter((m) => m.name);
