@@ -352,6 +352,18 @@ const here = (desktop = desktopState(), extra = []) => {
   }
   // Исходная заархивирована в приложении Claude — её копии на других аккаунтах тоже архивные: архив один, как в Claude
   // (пользователь, 08.12.2026: «архивными в Herdr должны считаться те, что архивные в Claude»).
+  // На покое у Yggdrasil (сохранил контекст и закрыл вкладку, работу ведёт новая сессия) — тоже архив: иначе закрытая
+  // мостом вкладка тут же возвращалась в проект строкой, и старые сессии задач копились (пользователь, 18.12.2026).
+  // Поработал в ней после покоя — снова видна, как на доске (мост: lastActivityAt > покой + минута).
+  try {
+    const st = JSON.parse(fs.readFileSync(path.join(H, ".config/jira-claude-board/state.json"), "utf8"));
+    const rest = new Map(Object.entries(st.retired ?? {}));
+    for (const [id, x] of Object.entries(st.successors ?? {})) rest.set(id, Math.max(rest.get(id) ?? 0, x?.at ?? 0));
+    for (const e of items) {
+      const at = e.kind === "claude" && rest.get(`local_claude-${e.id}`);
+      if (at && (e.last ?? e.at) <= at + 60000 && !e.starred && !gone.includes(e.id)) gone.push(e.id);
+    }
+  } catch {}
   for (const orig of [...gone]) for (const copy of copies.get(orig) ?? []) if (!gone.includes(copy)) gone.push(copy);
   const parentOf = new Map(items.filter((e) => e.parent).map((e) => [e.id, e.parent]));
   for (const [orig, list] of copies) for (const copy of list) if (parentOf.has(orig) && !parentOf.has(copy)) parentOf.set(copy, parentOf.get(orig));
