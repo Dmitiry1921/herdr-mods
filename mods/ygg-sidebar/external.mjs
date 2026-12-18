@@ -359,9 +359,16 @@ const here = (desktop = desktopState(), extra = []) => {
     const st = JSON.parse(fs.readFileSync(path.join(H, ".config/jira-claude-board/state.json"), "utf8"));
     const rest = new Map(Object.entries(st.retired ?? {}));
     for (const [id, x] of Object.entries(st.successors ?? {})) rest.set(id, Math.max(rest.get(id) ?? 0, x?.at ?? 0));
+    const listed = new Set(items.map((e) => e.id));
     for (const e of items) {
       const at = e.kind === "claude" && rest.get(`local_claude-${e.id}`);
       if (at && (e.last ?? e.at) <= at + 60000 && !e.starred && !gone.includes(e.id)) gone.push(e.id);
+    }
+    // Сессии нет в списке, а вкладка с её завершённым терминалом осталась (вкладки с номером или ключом задачи после покоя): панель
+    // закрывает только спящие вкладки, а в них работы нет, продолжают её в другой вкладке.
+    for (const id of rest.keys()) {
+      const m = /^local_claude-(.+)$/.exec(id);
+      if (m && !listed.has(m[1]) && !gone.includes(m[1])) gone.push(m[1]);
     }
   } catch {}
   for (const orig of [...gone]) for (const copy of copies.get(orig) ?? []) if (!gone.includes(copy)) gone.push(copy);
