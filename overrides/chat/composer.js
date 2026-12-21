@@ -473,7 +473,20 @@ export class Composer {
       .child(busy || warm ? spinner(14, warm ? t.accent : t.muted) : rec ? icon("square", 11) : icon("mic", 17));
     const card = v_flex().w_full().rounded(18).border_1().bg(t.input)
       .border_color(alpha(t.foreground, this.focused ? 0.16 : 0.07))
-      .when(quotes.length > 0, (e) => e.child(v_flex().px(10).pt(10).gap(6).children(quotes)))
+      .when(quotes.length > 0 && quotes.length <= 2, (e) => e.child(v_flex().px(10).pt(10).gap(6).children(quotes)))
+      // ygg: больше двух цитат — одна строка «N цитат · Показать»; раскрытые — список не выше ~5 строк с прокруткой
+      // (пользователь, 22.12.2026: «дофига цитат… не даёт дальше читать полотно агента и отвечать ему»).
+      .when(quotes.length > 2, (e) => e.child(v_flex().px(10).pt(10).gap(6)
+        .child(h_flex().id("quotes-fold").h(34).px(10).gap(8).items_center().rounded(10).cursor_pointer().bg(alpha(t.foreground, 0.05))
+          .text_size(13).text_color(t.muted).hover((st) => st.bg(alpha(t.foreground, 0.09)).text_color(t.foreground))
+          .tooltip(this.quotesOpen ? "Скрыть цитаты. Клик — скрыть" : "Показать цитаты. Клик — показать")
+          .on_click((_e, cx) => { this.quotesOpen = !this.quotesOpen; cx.notify(); })
+          .child(icon("reply", 14))
+          .child(div().flex_1().min_w(0).truncate().child(`${quotes.length} ${quoteWord(quotes.length)}`
+            + (this.quotes.some((q) => q.reply) ? ` · ${this.quotes.filter((q) => q.reply).length} с ответом` : "")))
+          .child(div().flex_none().text_size(12).child(this.quotesOpen ? "Скрыть" : "Показать"))
+          .child(icon(this.quotesOpen ? "chevron-up" : "chevron-down", 12)))
+        .when(Boolean(this.quotesOpen), (e2) => e2.child(v_flex().id("quotes-list").w_full().max_h(5 * 40).overflow_y_scroll().gap(6).children(quotes)))))
       .child(h_flex().w_full().pl(8).pr(8).py(6).gap(4).items_end()
         .child(h_flex().h(36).items_center().child(plus))
         .child(wrap.flex_1())
@@ -485,6 +498,8 @@ export class Composer {
     return card;
   }
 }
+
+const quoteWord = (n) => (n % 10 === 1 && n % 100 !== 11 ? "цитата" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? "цитаты" : "цитат");
 
 // The pill a skill token draws in the text (cards.js draws the same in a sent message).
 function skillPillEl(tok, t) {

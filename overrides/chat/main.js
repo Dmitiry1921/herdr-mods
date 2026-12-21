@@ -2082,6 +2082,7 @@ export default class HerdrChat extends View {
       case "plan": this.planOpen = !this.planOpen; break;
       case "latest": this.timeline.toBottom(); break;
       case "send": return this.send(cx);
+      case "quotes": { this.composer.quotesOpen = !this.composer.quotesOpen; cx.notify(); return; }
       case "dlg-fold": { const id = this.store?.state?.dialog?.id ?? null; this.dlgFolded = this.dlgFolded === id ? null : id; cx.notify(); return; }
       case "peek:tab": return this.openAsTab(cx);
       case "peek:close": return this.closePeek();
