@@ -2082,6 +2082,7 @@ export default class HerdrChat extends View {
       case "plan": this.planOpen = !this.planOpen; break;
       case "latest": this.timeline.toBottom(); break;
       case "send": return this.send(cx);
+      case "dlg-fold": { const id = this.store?.state?.dialog?.id ?? null; this.dlgFolded = this.dlgFolded === id ? null : id; cx.notify(); return; }
       case "peek:tab": return this.openAsTab(cx);
       case "peek:close": return this.closePeek();
       case "stop": return this.abort(cx);
@@ -2783,8 +2784,24 @@ export default class HerdrChat extends View {
       .on_size_change((sz, cx) => { if (sz.height !== this.bottomH) { this.bottomH = sz.height; this.debug.mark(); } })
       // ygg: длинная карточка вопросов (AskUserQuestion с несколькими вопросами) уходила за нижний край без прокрутки
       // (пользователь, 10.12.2026: «почему это нельзя проскроллить»): не выше 65% окна чата, дальше прокрутка внутри.
-      .when(Boolean(s.dialog), (e) => e.child(div().id("dlg-scroll").w_full().max_h(Math.max(240, Math.round((this.rootH || 900) * 0.65))).overflow_y_scroll()
-        .child(this.dialog.view(s.dialog, s.dialogsPending, t, (k, v, cx) => this.answer(k, v, cx), c))))
+      // ygg: вопрос сворачивается в строку, чтобы прочитать ответ агента над ним (пользователь, 22.12.2026: «нет возможности
+      // свернуть вопрос»). Свёрнут — до следующего вопроса; клавиши ответа (1–3, Enter, Esc) работают и в свёрнутом.
+      .when(Boolean(s.dialog), (e) => e.child(this.dlgFolded === s.dialog.id
+        ? h_flex().id("dlg-folded").w_full().h(44).px(16).gap(10).items_center().rounded(14).border_1().cursor_pointer()
+          .border_color(alpha(t.blocked ?? "#f87168", 0.55)).bg(t.input).hover((st) => st.bg(t.hover))
+          .tooltip("Развернуть вопрос. Клик — развернуть")
+          .on_click((_e, cx) => this.control("dlg-fold", cx))
+          .child(icon("chevron-right", 13).text_color(t.muted))
+          .child(div().flex_1().min_w(0).truncate().text_size(13.5).text_color(t.foreground).child(s.dialog.title || "Агент ждёт ответа"))
+          .child(div().flex_none().text_size(12).text_color(t.dim).child("Развернуть"))
+        : div().relative().w_full()
+          .child(div().id("dlg-scroll").w_full().max_h(Math.max(240, Math.round(((this.rootH || 900) / (settings()?.zoom || 1)) * 0.65))).overflow_y_scroll()
+            .child(this.dialog.view(s.dialog, s.dialogsPending, t, (k, v, cx) => this.answer(k, v, cx), c)))
+          .child(h_flex().id("dlg-fold").absolute().top(12).right(64).h(24).px(8).gap(4).items_center().rounded(6).cursor_pointer()
+            .text_size(12).text_color(t.dim).hover((st) => st.bg(t.hover).text_color(t.foreground))
+            .tooltip("Свернуть вопрос, чтобы прочитать ответ выше. Клик — свернуть")
+            .on_click((_e, cx) => this.control("dlg-fold", cx))
+            .child(icon("chevron-up", 12)).child("Свернуть"))))
       .children([widgetTray(this, above, t), queueChips(this, s, t), planStrip(this, s, t)].filter(Boolean))
       .children([this.composer.attachments(t, c)].filter(Boolean))
       .children(band ? [band] : [])
