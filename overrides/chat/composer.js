@@ -98,6 +98,7 @@ export class Composer {
   constructor(cx, { onChange, onPasteOther, onRemoveChip, placeholder, skills }) {
     this.ta = TextareaState.new({ placeholder: placeholder ?? "Message…" });
     this.ta.set_auto_grow(1, 10);
+    this.maxRows = 10;
     this.skills = skills ?? (() => []);
     this.onRemoveChip = onRemoveChip;
     this.value = "";
@@ -417,6 +418,14 @@ export class Composer {
       return div().relative().flex_none().child(fileChip(`chip-${i}`, ch.label, t).bg(t.raised)).child(x);
     });
     return chips.length ? h_flex().id("composer-chips").w_full().justify_start().pt(6).pl(6).pr(6).gap(10).flex_wrap().children(chips) : null;
+  }
+
+  // ygg: поле растёт не выше ~40% высоты чата, дальше прокрутка внутри: в низкой панели 10 строк уводили кнопки и
+  // чипы модели под край (пользователь, 18.12.2026). `chatH` — логические px. Только из события, не из render.
+  fit(chatH) {
+    const n = Math.max(2, Math.min(10, Math.floor((chatH * 0.4) / 23)));
+    if (n === this.maxRows) return;
+    this.maxRows = n; this.ta.set_auto_grow(1, n); this.holdH = 0;
   }
 
   view(t, c) {

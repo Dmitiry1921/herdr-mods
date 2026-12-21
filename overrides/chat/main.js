@@ -2796,7 +2796,7 @@ export default class HerdrChat extends View {
         .children([branchChip(this, t, { width: this.colW() })].filter(Boolean)));
     let root = v_flex().id("herdr-chat").key_context("HerdrChat").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
       .on_size_change((sz, cx) => {
-        if (Math.abs(sz.height - (this.rootH ?? 0)) > 0.5) { this.rootH = sz.height; cx.notify(); }
+        if (Math.abs(sz.height - (this.rootH ?? 0)) > 0.5) { this.rootH = sz.height; this.composer.fit(sz.height / (settings()?.zoom || 1)); cx.notify(); }
         if (Math.abs(sz.width - this.width) > 0.5) { this.width = sz.width; this.sized(sz.width); cx.notify(); }
       })
       .on_drop((e, cx) => this.drop(e.paths ?? [], cx))
