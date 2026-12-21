@@ -17,7 +17,7 @@
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
 import { alpha, fileChip, homeRel, icon, spinner, thumbnail } from "./util.js";
-import { exec, appHome } from "herdr";
+import { exec, appHome, settings } from "herdr";
 import * as fs from "fs/promises";
 import { follow } from "./menus.js";
 import { keyHint } from "./shortcuts.js";
@@ -423,7 +423,12 @@ export class Composer {
     let wrap = div().id("composer-box").w_full().min_w(0).key_context(this.context());
     for (const a of ACTIONS) wrap = wrap.on_action(a, (_e, cx) => c.action(a, cx));
     if (this.dict && this.holdH) wrap = wrap.min_h(this.holdH);
-    wrap = wrap.on_size_change((sz, cx) => { if (this.dict && sz.height > this.holdH + 0.5) { this.holdH = sz.height; cx.notify(); } });
+    // Размер из on_size_change — в пикселях окна, min_h — в логических: делим на zoom. Без этого при zoom 1.1 поле
+    // росло на 10% за кадр без конца, и диктовка уносила чат за край (пользователь, 21.12.2026).
+    wrap = wrap.on_size_change((sz, cx) => {
+      const h = sz.height / (settings()?.zoom || 1);
+      if (this.dict && h > this.holdH + 0.5) { this.holdH = h; cx.notify(); }
+    });
     wrap = wrap.child(Textarea.new(this.ta).w_full().px(6).pt(10).pb(8).text_size(14.5).text_color(t.foreground).bg(alpha(t.background, 0))
       .token((tok, _cx) => skillPillEl(tok, t)));
     const working = c.working;
