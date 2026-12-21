@@ -18,6 +18,8 @@ a Codex-style new-session dialog, a summary panel with context and limits. UI in
 | `ygg-tabs` | верхняя полоса | Заголовок текущей сессии вместо ряда вкладок, кнопки панелей значками |
 | `overrides/chat` | чат | Codex на сервере открывается чатом (нужен хост из форка [herdr-chat](https://github.com/Dmitiry1921/herdr-chat/tree/remote-codex-daemon), ветка `remote-codex-daemon`: путь к его `bin/herdr-chat-host` в `mods/chat/config.json` → `host`); чат Codex открывается, даже если Codex перенёс файл сессии; микрофон в поле ввода, текст набирается по ходу речи (нужны `ffmpeg`, `whisper-server` из whisper-cpp, мод `ygg-new` и модель `~/.cache/whisper-cpp/ggml-large-v3-turbo.bin`); свои сообщения в заметном пузыре |
 
+То же для [bb](https://getbb.app): плагин [`bb/ygg`](bb/ygg/README.md).
+
 ## Как выглядит
 
 Снимки настоящего окна, данные на них выдуманные.
