@@ -422,6 +422,7 @@ export class Composer {
 
   // ygg: поле растёт не выше ~40% высоты чата, дальше прокрутка внутри: в низкой панели 10 строк диктовки уводили
   // кнопки и чипы модели под край (пользователь, 18.12.2026: «какая то беда с версткой»). 23 — строка при 14.5.
+  // Только из события (размер чата), не из render: TextareaState в render менять нельзя — поле ломалось при диктовке.
   fit(chatH) {
     const n = Math.max(2, Math.min(10, Math.floor((chatH * 0.4) / 23)));
     if (n !== this.maxRows) { this.maxRows = n; this.ta.set_auto_grow(1, n); this.holdH = 0; }
