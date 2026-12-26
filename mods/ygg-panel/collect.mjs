@@ -213,7 +213,11 @@ function readLimits() {
   for (const profile of profiles) {
     const CS = claudeCache(profile.id), miss = readJSON(`${CS}.miss`);
     const signedOut = miss?.status === "Нужен вход Claude Code";
-    if (!fresh(CS, 900000) && !fresh(`${CS}.miss`, signedOut ? 30000 : 900000)) {
+    const cs = signedOut ? null : readJSON(CS);
+    const resetOf = (w) => (w?.resets_at ? (typeof w.resets_at === "number" ? w.resets_at : Date.parse(w.resets_at) / 1000) : 0);
+    // Окно уже сбросилось, а кэш ещё старый: обновить сразу, не ждать 15 минут.
+    const lapsed = Object.values(cs?.rate_limits ?? {}).some((w) => { const r = resetOf(w); return r && r * 1000 <= Date.now(); });
+    if (((lapsed && !fresh(CS, 120000)) || !fresh(CS, 900000)) && !fresh(`${CS}.miss`, signedOut ? 30000 : 900000)) {
       fs.mkdirSync(DATA, { recursive: true });
       const lock = `${CS}.lock`;
       try {
@@ -222,17 +226,20 @@ function readLimits() {
         later("", "", "", "bg-claude-limits", profile.id);
       } catch {}
     }
-    const cs = signedOut ? null : readJSON(CS);
     const MODEL = (k) => k.replace(/^seven_day_?/, "").replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
     const entry = {
       ...profile, plan: cs?.plan || "", status: miss?.status ?? "Лимиты загружаются",
       rows: Object.entries(cs?.rate_limits ?? {}).filter(([, w]) => w && typeof w === "object").map(([k, w]) => {
         const pct = w.used_percentage ?? w.utilization ?? w.used_percent ?? 0;
-        const reset = w.resets_at ? (typeof w.resets_at === "number" ? w.resets_at : Date.parse(w.resets_at) / 1000) : 0;
+        let reset = resetOf(w);
+        // ygg: сбросившееся окно — 0% без времени сброса, пока не придут свежие данные; раньше строка пропадала
+        // (пользователь, 26.12.2026: «где недельный лимит ??» — неделя 16skala сбросилась в 10:00).
+        const gone = reset && reset * 1000 <= Date.now();
+        if (gone) reset = 0;
         const label = k === "five_hour" ? "5 часов" : k === "seven_day" ? "Неделя · все модели" : k.startsWith("seven_day") ? `Неделя · ${MODEL(k)}` : k;
         return { label, key: k === "five_hour" ? "5h" : "W", main: k === "five_hour" || k === "seven_day", minutes: k === "five_hour" ? 300 : 10080, resetAt: reset,
-          pct: Math.round(pct), reset: resetText(reset) };
-      }).filter((w) => !w.resetAt || w.resetAt * 1000 > Date.now()),
+          pct: gone ? 0 : Math.round(pct), reset: gone ? "сброшен, обновляю" : resetText(reset) };
+      }),
     };
     if (profile.id) limits.claudeProfiles.push(entry);
     else limits.claude = entry;
