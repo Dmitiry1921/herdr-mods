@@ -34,13 +34,10 @@ const ICONS = "mods/ygg-new/icons";
 const SIDEBAR = "mods/ygg-sidebar/icons";
 const GREEN = "#2abb7f", RED = "#f87168", GREY = "#9fadbc", BLUE = "#579dff";
 const ORANGE = "#fea362";
-const CLAUDE_MODELS = [
-  { id: "", name: "По умолчанию", tip: "Как в настройках Claude" },
-  { id: "fable", name: "Fable 5.2" },
-  { id: "opus", name: "Opus 5.5" },
-  { id: "sonnet", name: "Sonnet 5.5" },
-  { id: "haiku", name: "Haiku 5.5" },
-];
+// Модели Claude — как их отдаёт Claude Code (claude-models.mjs, кэш data/ygg-new/claude-models.json); этот список —
+// только пока кэша нет (пользователь, 27.12.2026: «новые модели не появились динамически»).
+const CLAUDE_DEFAULT = { id: "", name: "По умолчанию", tip: "Как в настройках Claude" };
+const CLAUDE_MODELS = [CLAUDE_DEFAULT, { id: "opus", name: "Opus" }, { id: "fable", name: "Fable" }, { id: "sonnet", name: "Sonnet" }, { id: "haiku", name: "Haiku" }];
 // Уровень рассуждений (effort): у Claude один список (claude --effort), у Codex — свой у каждой модели (models_cache.json).
 // Пустой id — как в настройках агента. У DeepSeek выбора здесь нет.
 const EFFORT_NAMES = { low: "Низкий", medium: "Средний", high: "Высокий", xhigh: "Очень высокий", max: "Максимум", ultra: "Ultra" };
@@ -49,6 +46,10 @@ const EFFORT_TIPS = { low: "Быстрые ответы, мало рассужд
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 // Пояснения моделей Codex приходят по-английски (~/.codex/models_cache.json): известные переводим, новые остаются как есть.
 const RU = {
+  "For complex work and everyday tasks": "Для сложной работы и повседневных задач",
+  "For your toughest challenges": "Для самых трудных задач",
+  "Most efficient for simpler tasks": "Экономнее всего на простых задачах",
+  "Fastest for quick answers": "Самая быстрая, для коротких ответов",
   "Fast, go-to model for coding and everyday work.": "Быстрая основная модель для кода и повседневной работы",
   "Our most capable model for complex coding and professional work.": "Самая сильная модель для сложного кода и профессиональной работы",
   "Efficient model that excels at visual understanding and computer use.": "Экономная модель, сильна в работе с картинками и управлении компьютером",
@@ -132,6 +133,7 @@ export default class YggNew extends View {
     this.worktree = false;
     this.git = {}; // машина|папка → git-репозиторий ли: worktree заводится только в репозитории
     this.codexModels = [{ id: "", name: "По умолчанию" }];
+    this.claudeModels = CLAUDE_MODELS;
     // Многострочное поле, как в чате: длинная задача (особенно надиктованная) уезжала в одну строку за край окна
     // (пользователь, 08.12.2026). До 4 строк видно, дальше прокрутка; Enter — запустить, Shift+Enter — новая строка
     // (привязка «YggNewPrompt > Input», как у поля чата composer.js).
@@ -149,6 +151,7 @@ export default class YggNew extends View {
     this.input.focus();
     cx.spawn(async (cx) => {
       try { this.claudeProfiles = parseProfiles(await readTextFile(profilesFile(appHome()))); } catch {}
+      try { this.setClaudeModels(JSON.parse(await fs.readFile(`${appHome()}/data/ygg-new/claude-models.json`, "utf8"))); } catch {}
       try {
         const cache = JSON.parse(await fs.readFile(`${appHome().replace(/\/\.config\/herdr-app\/?$/, "")}/.codex/models_cache.json`, "utf8"));
         const list = (cache.models ?? cache).filter((m) => m.visibility !== "hide");
@@ -171,6 +174,11 @@ export default class YggNew extends View {
       this.applyAccount();
       this.loaded = true; // known.json прочитан: можно искать папку проекта
       cx.notify();
+      // Свежий список у Claude Code (~0,3 с, без вызова модели): новые модели видны сразу при открытии окна.
+      try {
+        const r = await exec("sh", ["-c", RUN, `${appHome()}/mods/ygg-new/claude-models.mjs`, appHome()], { timeout: 25000 });
+        if (r?.code === 0) { this.setClaudeModels(JSON.parse(r.stdout)); cx.notify(); }
+      } catch {}
     });
   }
 
@@ -180,8 +188,18 @@ export default class YggNew extends View {
     this.claudeProfile = accountFor(this.cfg, this.claudeProfiles, this.spaces().map((s) => s.name)).id;
   }
 
-  efforts() { return this.agent === "claude" ? CLAUDE_EFFORTS : this.agent === "codex" ? this.models()[this.model]?.efforts ?? [] : []; }
-  models() { return this.agent === "claude" ? CLAUDE_MODELS : this.agent === "deepseek" ? DEEPSEEK_MODELS : this.codexModels; }
+  efforts() {
+    if (this.agent === "claude") { const e = this.models()[this.model]?.efforts; return e?.length ? e : CLAUDE_EFFORTS; }
+    return this.agent === "codex" ? this.models()[this.model]?.efforts ?? [] : [];
+  }
+  models() { return this.agent === "claude" ? this.claudeModels : this.agent === "deepseek" ? DEEPSEEK_MODELS : this.codexModels; }
+  // Новый список: выбранная модель остаётся выбранной (this.model — индекс, при смене списка сдвинулся бы).
+  setClaudeModels(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    const id = this.agent === "claude" ? this.models()[this.model]?.id : null;
+    this.claudeModels = [CLAUDE_DEFAULT, ...list.map((m) => ({ id: m.id, name: m.name, tip: RU[m.tip] ?? m.tip ?? "", efforts: m.efforts }))];
+    if (id != null) this.model = Math.max(0, this.claudeModels.findIndex((m) => m.id === id));
+  }
   spaces() { return this.sel ?? this.ids.map((id) => spaces().find((s) => s.id === id)).filter(Boolean); }
   machine() { return this.targetMachine === undefined ? this.spaces()[0]?.machine ?? null : this.targetMachine; }
   // Пространство проекта на выбранной машине, с папкой проекта (projectDir), а не той, с которой его когда-то открыли.
