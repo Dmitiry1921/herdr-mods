@@ -978,6 +978,8 @@ export default class HerdrChat extends View {
     const restored = (d?.restored ?? []).filter(Boolean);
     const now = this.composer.value.trim();
     if (restored.length) this.composer.set([...restored, ...(now ? [now] : [])].join("\n\n"));
+    // ygg: скриншоты из очереди тоже возвращаются, иначе «прямо сейчас» отправляет без них (пользователь, 27.12.2026).
+    for (const p of d?.restoredImages ?? []) if (!this.composer.chips.some((c) => c.path === p)) this.composer.addChip(p);
   }
 
   clientCommand(name, rest, cx) {
