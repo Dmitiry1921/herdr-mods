@@ -38,7 +38,7 @@ import { getDoc, hideHost, locate } from "./hostpane.js";
 import { SHORTCUTS, actionName, errors as keyErrors, keyHint, loadShortcuts, shortcuts, withKey } from "./shortcuts.js";
 import { keepKeys } from "./keymap.js";
 import { Connection, hostTerminal, readConfig, readRegistry, runsHost } from "./connection.js";
-import { ACCOUNT_PICKER_KEY, ACCOUNT_ROUTES_KEY, PRIMARY, PROFILES_KEY, SESSION_OP_TIMEOUT, accountRouteFile, claudeEnvArgs, parseProfiles, profileForSession, profilesFile, sessionOpsArgs } from "./claude-profiles.mjs";
+import { ACCOUNT_PICKER_KEY, ACCOUNT_ROUTES_KEY, PRIMARY, PROFILES_KEY, SESSION_OP_TIMEOUT, CLAUDE_AUTH_ERROR, accountRouteFile, claudeCommand, claudeEnvArgs, claudeLoginArgv, parseProfiles, profileForSession, profilesFile, sessionOpsArgs } from "./claude-profiles.mjs";
 import { Store } from "./store.js";
 import { Timeline } from "./timeline.js";
 import { lineOf, planProgress, row, samePlan } from "./cards.js";
@@ -1351,6 +1351,39 @@ export default class HerdrChat extends View {
     this.debug.mark();
   }
 
+  // ygg: вход Claude протух («login reached its time limit») — войти из чата в аккаунт этого чата и продолжить
+  // (пользователь, 27.12.2026: «почему из чата я не могу войти в учётку которая протухла»). Терминал входа
+  // открывается подсмотром; когда он закрылся — Claude перезапускается на той же сессии с новым входом.
+  relogin(cx) {
+    if (this.loginOpening || this.providerId() !== "claude") return;
+    const id = this.claudeAccountId() || "";
+    this.loginOpening = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const app = appHome();
+        const r = await hc(["run", "--bg", "--json", "--no-parent", "--cwd", home(), "--name", `claude-login-${id || "primary"}`, "--",
+          ...claudeLoginArgv(app, id, await claudeCommand(app, readTextFile))]);
+        if (r.code !== 0) throw new Error(r.stderr.trim() || "Не удалось открыть вход Claude Code");
+        const { address } = JSON.parse(r.stdout);
+        let seen = false;
+        for (let i = 0; i < 9000; i++) { // ponytail: ждём вход до 15 минут, дальше — кнопка ещё раз
+          const term = terminals().find((x) => x.address === address);
+          if (!seen && term?.state === "live") { seen = true; run("terminal.peek", { terminal: address }); }
+          if (seen && term?.state !== "live") break;
+          await cx.sleep(100);
+        }
+        this.flash("Вход в Claude обновлён: перезапускаю сессию, дальше можно писать", cx);
+        this.control("restart", cx);
+      } catch (e) {
+        this.flash(`Вход в Claude: ${e.message}`, cx);
+      } finally {
+        this.loginOpening = false;
+        cx.notify();
+      }
+    });
+  }
+
   claudeAccountId() {
     return this.conn.accountRoute?.profile ?? (this.claudeProfile || profileForSession(appHome(), this.store.state.sessionFile));
   }
@@ -2089,6 +2122,7 @@ export default class HerdrChat extends View {
       case "peek:tab": return this.openAsTab(cx);
       case "peek:close": return this.closePeek();
       case "stop": return this.abort(cx);
+      case "relogin": return this.relogin(cx);
       case "restart":
         if (this.conn.status === "stopped" || this.conn.status === "failed") { this.byeAt = null; this.conn.restart(); }
         else this.fire("resume", {}, cx);
@@ -2645,6 +2679,7 @@ export default class HerdrChat extends View {
       linkBase: () => this.linkBase(),
       codeBg: t.background, line: alpha(t.border, 0.7), hover: this.hover, activity: this.activity(), lastTool: this.lastTool(),
       codeView: (key) => this.codeViews.get(key)?.entity ?? null,
+      relogin: this.providerId() === "claude" && !this.sub && !props()?.remote ? { busy: Boolean(this.loginOpening), name: this.claudeAccount()?.name ?? null, test: (text) => CLAUDE_AUTH_ERROR.test(text ?? ""), go: (cx) => this.control("relogin", cx) } : null,
       toggle: (id, cx) => this.toggle(id, cx), more: (id, cx) => this.more(id, cx),
       copy: (id, text, cx) => this.copy(id, text, cx), copied: (id) => this.copiedAt.has(id), quote: (text, cx) => this.quote(text, cx), forkAt: (it, cx) => this.forkAt(it, cx),
       enlarge: (p, size, cx, list) => this.enlarge(p, size, cx, list), media: (p) => this.media(p), thumb: (p) => this.thumb(p), openPath: (p) => { exec("open", [p]).catch(() => {}); }, svgSize: (p) => this.svgSize(p), traceThumb: (p, w, h) => this.thumbsSeen?.add(p, w, h),

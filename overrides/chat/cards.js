@@ -272,6 +272,12 @@ function assistant(it, c, footer, slot) {
     .when(it.stopReason === "length", (e) => e.child(div().text_size(11.5).text_color(t.blocked).child("Stopped at the length limit")))
     .when(it.stopReason !== "aborted" && (Boolean(it.error) || it.stopReason === "error"), (e) => e.child(h_flex().gap(6).items_center().text_size(12).text_color(t.ansi1)
       .child(icon("alert", 12)).child(it.error ?? "The model returned an error")))
+    // ygg: протухший вход Claude — войти прямо отсюда (main.js relogin).
+    .when(Boolean(c.relogin?.test(`${it.error ?? ""} ${it.text ?? ""}`)), (e) => e.child(h_flex().child(h_flex().id(`relogin-${it.id}`).h(26).px(12).gap(6).items_center()
+      .rounded(13).border_1().border_color(t.border).text_size(12.5).cursor_pointer().hover((s) => s.bg(t.hover))
+      .tooltip("Открыть вход Claude Code в этот аккаунт; после входа сессия перезапустится и можно продолжать")
+      .on_click((_e, cx) => c.relogin.go(cx)).child(icon("user", 12))
+      .child(c.relogin.busy ? "Жду вход в браузере…" : c.relogin.name ? `Войти в «${c.relogin.name}»` : "Войти в Claude"))))
     .when(slot && !it.streaming, (e) => e.child(actions(it, footer, c)))
     .when(over, (e) => e.child(h_flex().absolute().right(0).bottom(0).pl(4).rounded(8).bg(t.background).child(actions(it, null, c))));
 }

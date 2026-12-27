@@ -6,7 +6,7 @@ import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import { spaces, theme, home, appHome, readTextFile, writeTextFile, props, closeOverlay, run, updates, hc, terminals, setShared, exec, checking } from "herdr";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
-import { CLAUDE_AUTH_ENV, PRIMARY, PROFILES_KEY, accountFor, accountId, accountKey, claudeEnvArgs, claudeSubscriptionActive, parseProfiles, profilePath, profilesFile } from "./claude-profiles.mjs";
+import { CLAUDE_PATH, PRIMARY, claudeCommand, claudeLoginArgv, PROFILES_KEY, accountFor, accountId, accountKey, claudeEnvArgs, claudeSubscriptionActive, parseProfiles, profilePath, profilesFile } from "./claude-profiles.mjs";
 
 // Прокрутка с тонким полупрозрачным ползунком (2 px). Ширину встроенной полосы gpui задать не даёт, а смещение не отдаёт,
 // поэтому прокрутка своя, как в ленте чата: колесо и трекпад двигают содержимое, ползунок рисуется по тем же числам.
@@ -49,8 +49,6 @@ const NO_GROUP = "Без группы";
 const CHAT = () => `${appHome()}/data/herdr-chat/settings.json`;
 const MODELS = (a) => `${appHome()}/data/herdr-chat/models-${a}.json`; // пишет каждый чат (overrides/chat/defaults.js)
 const AGENTS = { claude: "Claude", codex: "Codex", deepseek: "DeepSeek", pi: "Pi" };
-const CLAUDE_PATH = 'export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH";';
-const claudeCommand = async (app) => JSON.parse((await readTextFile(`${app}/mods/chat/config.json`).catch(() => null)) ?? "{}")?.claude || "claude";
 
 export default class Settings extends View {
   init(_p, cx) {
@@ -111,7 +109,7 @@ export default class Settings extends View {
     this.syncAutoCompact().catch(() => {});
     cx.spawn(async (cx) => {
       const app = appHome();
-      const command = await claudeCommand(app).catch(() => "claude");
+      const command = await claudeCommand(app, readTextFile).catch(() => "claude");
       await Promise.all(this.claudeProfiles.map(async ({ id }) => {
         let signedIn = null;
         try {
@@ -205,13 +203,8 @@ export default class Settings extends View {
           this.claudeAuth.set(profile.id, false);
           cx.notify();
         }
-        const cache = `${app}/data/ygg-panel/claude-status${profile.id ? `-${profile.id}` : ""}.json`;
-        // Основной аккаунт — ~/.claude: без CLAUDE_CONFIG_DIR и без чужих токенов из окружения.
-        const env = profile.id ? claudeEnvArgs(app, profile.id) : [...CLAUDE_AUTH_ENV, "CLAUDE_CONFIG_DIR"].flatMap((k) => ["-u", k]);
         const result = await hc(["run", "--bg", "--json", "--no-parent", "--cwd", home(), "--name", `claude-login-${profile.id || "primary"}`, "--",
-          "/usr/bin/env", ...env, "sh", "-c",
-          `${CLAUDE_PATH} (umask 077; mkdir -p "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}") && "$@" && rm -f "$0" "$0.miss" "$0.lock"`,
-          cache, await claudeCommand(app), "auth", "login", "--claudeai"]);
+          ...claudeLoginArgv(app, profile.id, await claudeCommand(app, readTextFile))]);
         if (result.code !== 0) throw new Error(result.stderr.trim() || "Не удалось открыть терминал Claude Code");
         const { address } = JSON.parse(result.stdout);
         // hc уже вернул адрес, но окно узнаёт о новом терминале после следующего снимка от core.

@@ -39,6 +39,21 @@ export function claudeEnvArgs(app, id) {
   return CLAUDE_AUTH_ENV.flatMap((key) => ["-u", key]).concat(`CLAUDE_CONFIG_DIR=${profilePath(app, id)}`);
 }
 
+// Вход Claude Code в аккаунт (браузерный OAuth) в терминале Herdr: argv для `hc run … --`.
+// Основной аккаунт — ~/.claude, без CLAUDE_CONFIG_DIR; кэш лимитов удаляется, чтобы панель обновилась после входа.
+export const CLAUDE_PATH = 'export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH";';
+export const claudeCommand = async (app, read) => JSON.parse((await read(`${app}/mods/chat/config.json`).catch(() => null)) ?? "{}")?.claude || "claude";
+export function claudeLoginArgv(app, id, command) {
+  const env = id ? claudeEnvArgs(app, id) : [...CLAUDE_AUTH_ENV, "CLAUDE_CONFIG_DIR"].flatMap((k) => ["-u", k]);
+  const cache = `${app}/data/ygg-panel/claude-status${id ? `-${id}` : ""}.json`;
+  return ["/usr/bin/env", ...env, "sh", "-c",
+    `${CLAUDE_PATH} (umask 077; mkdir -p "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}") && "$@" && rm -f "$0" "$0.miss" "$0.lock"`,
+    cache, command, "auth", "login", "--claudeai"];
+}
+
+// Ошибка Claude Code «вход протух / не авторизован» — чат предлагает войти заново.
+export const CLAUDE_AUTH_ERROR = /claude auth login|Failed to authenticate|OAuth token has expired|Invalid API key|Please run \/login|not logged in/i;
+
 export function claudeSubscriptionActive(auth) {
   return auth?.loggedIn === true && auth.authMethod === "claude.ai" && auth.apiProvider === "firstParty";
 }
