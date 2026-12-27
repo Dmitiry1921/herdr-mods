@@ -38,7 +38,7 @@ import { getDoc, hideHost, locate } from "./hostpane.js";
 import { SHORTCUTS, actionName, errors as keyErrors, keyHint, loadShortcuts, shortcuts, withKey } from "./shortcuts.js";
 import { keepKeys } from "./keymap.js";
 import { Connection, hostTerminal, readConfig, readRegistry, runsHost } from "./connection.js";
-import { ACCOUNT_PICKER_KEY, ACCOUNT_ROUTES_KEY, PRIMARY, PROFILES_KEY, SESSION_OP_TIMEOUT, CLAUDE_AUTH_ERROR, accountRouteFile, claudeCommand, claudeEnvArgs, claudeLoginArgv, parseProfiles, profileForSession, profilesFile, sessionOpsArgs } from "./claude-profiles.mjs";
+import { ACCOUNT_PICKER_KEY, ACCOUNT_ROUTES_KEY, PRIMARY, PROFILES_KEY, SESSION_OP_TIMEOUT, CLAUDE_AUTH_ERROR, CLAUDE_PATH, accountRouteFile, claudeCommand, claudeEnvArgs, claudeLoginArgv, parseProfiles, profileForSession, profilesFile, sessionOpsArgs } from "./claude-profiles.mjs";
 import { Store } from "./store.js";
 import { Timeline } from "./timeline.js";
 import { lineOf, planProgress, row, samePlan } from "./cards.js";
@@ -1538,8 +1538,19 @@ export default class HerdrChat extends View {
         // time. In id order: the agent lists its models in no order the tabs can keep.
         const providers = [...new Set(models.map((m) => m.provider))].sort();
         const tabs = [{ label: "All", provider: null }, ...providers.map((p) => ({ label: modelTab(p), provider: p }))];
-        const picker = new Picker("model", "Model", rows(null), (it, cx) => {
+        // ygg: список моделей отдаёт процесс Claude Code этой сессии — запущенный до обновления CLI, он не знает новых
+        // моделей (пользователь, 27.12.2026: «а где новые модели в существующих сессиях»). Сверяем с установленной версией.
+        const running = this.store.state.agentVersion ?? null;
+        const installed = this.providerId() === "claude" && running ? await this.claudeInstalledVersion() : null;
+        const stale = installed && installed !== running ? [{ value: "@restart", label: `Claude Code обновился: ${running} → ${installed}`,
+          detail: this.store.working() ? "перезапустить сессию после хода — появятся новые модели" : "Enter — перезапустить сессию (переписка останется), появятся новые модели", restart: true }] : [];
+        const picker = new Picker("model", "Model", [...stale, ...rows(null)], (it, cx) => {
           this.closePicker(cx);
+          if (it.restart) {
+            if (this.store.working()) return this.flash("Идёт ход: перезапущу, когда закончится — открой выбор модели снова после хода", cx);
+            this.flash(`Перезапускаю Claude Code ${installed}: новые модели будут в списке`, cx);
+            return this.control("restart", cx);
+          }
           this.fire("set_model", { provider: it.m.provider, modelId: it.m.id }, cx);
         }, {
           hint: keyHint("model"),
@@ -1554,6 +1565,12 @@ export default class HerdrChat extends View {
         this.flash(`models: ${message(e)}`, cx);
       }
     });
+  }
+
+  async claudeInstalledVersion() {
+    const app = appHome();
+    const r = await exec("/bin/sh", ["-c", `${CLAUDE_PATH} exec "$0" --version`, await claudeCommand(app, readTextFile)], { timeout: 8000 }).catch(() => null);
+    return /(\d+\.\d+\.\d+)/.exec(r?.stdout ?? "")?.[1] ?? null;
   }
 
   openThinkingPicker(cx) {
