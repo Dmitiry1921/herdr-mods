@@ -6,7 +6,7 @@ import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import { spaces, theme, home, appHome, readTextFile, writeTextFile, props, closeOverlay, run, updates, hc, terminals, setShared, exec, checking } from "herdr";
 import { randomBytes } from "crypto";
 import * as fs from "fs/promises";
-import { PRIMARY, PROFILES_KEY, accountFor, accountId, accountKey, claudeEnvArgs, claudeSubscriptionActive, parseProfiles, profilePath, profilesFile } from "./claude-profiles.mjs";
+import { CLAUDE_AUTH_ENV, PRIMARY, PROFILES_KEY, accountFor, accountId, accountKey, claudeEnvArgs, claudeSubscriptionActive, parseProfiles, profilePath, profilesFile } from "./claude-profiles.mjs";
 
 // Прокрутка с тонким полупрозрачным ползунком (2 px). Ширину встроенной полосы gpui задать не даёт, а смещение не отдаёт,
 // поэтому прокрутка своя, как в ленте чата: колесо и трекпад двигают содержимое, ползунок рисуется по тем же числам.
@@ -64,6 +64,7 @@ export default class Settings extends View {
     this.input.on("blur", (_e, cx) => this.commit(cx));
     this.claudeProfiles = [PRIMARY];
     this.claudeAuth = new Map();
+    this.claudeExpires = new Map();
     this.claudeName = InputState.new({ placeholder: "Название аккаунта, например «Личный»" });
     this.claudeName.on("submit", (_e, cx) => this.addClaude(cx));
     this.claudeName.on("change", (_e, cx) => cx.notify());
@@ -119,6 +120,9 @@ export default class Settings extends View {
             command, "auth", "status"], { cwd: home(), timeout: 6000 });
           const auth = JSON.parse(r.stdout);
           if (typeof auth?.loggedIn === "boolean") signedIn = id ? claudeSubscriptionActive(auth) : auth.loggedIn;
+          // ygg: вход Claude живёт ограниченный срок и не продлевается (loginExpiresAt) — показываем срок и зовём войти заранее.
+          const exp = Date.parse(auth?.loginExpiresAt ?? "");
+          if (signedIn && exp) this.claudeExpires.set(id, exp); else this.claudeExpires.delete(id);
         } catch {}
         this.claudeAuth.set(id, signedIn);
         cx.notify();
@@ -201,10 +205,12 @@ export default class Settings extends View {
           this.claudeAuth.set(profile.id, false);
           cx.notify();
         }
-        const cache = `${app}/data/ygg-panel/claude-status-${profile.id}.json`;
-        const result = await hc(["run", "--bg", "--json", "--no-parent", "--cwd", home(), "--name", `claude-login-${profile.id}`, "--",
-          "/usr/bin/env", ...claudeEnvArgs(app, profile.id), "sh", "-c",
-          `${CLAUDE_PATH} (umask 077; mkdir -p "$CLAUDE_CONFIG_DIR") && "$@" && rm -f "$0" "$0.miss" "$0.lock"`,
+        const cache = `${app}/data/ygg-panel/claude-status${profile.id ? `-${profile.id}` : ""}.json`;
+        // Основной аккаунт — ~/.claude: без CLAUDE_CONFIG_DIR и без чужих токенов из окружения.
+        const env = profile.id ? claudeEnvArgs(app, profile.id) : [...CLAUDE_AUTH_ENV, "CLAUDE_CONFIG_DIR"].flatMap((k) => ["-u", k]);
+        const result = await hc(["run", "--bg", "--json", "--no-parent", "--cwd", home(), "--name", `claude-login-${profile.id || "primary"}`, "--",
+          "/usr/bin/env", ...env, "sh", "-c",
+          `${CLAUDE_PATH} (umask 077; mkdir -p "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}") && "$@" && rm -f "$0" "$0.miss" "$0.lock"`,
           cache, await claudeCommand(app), "auth", "login", "--claudeai"]);
         if (result.code !== 0) throw new Error(result.stderr.trim() || "Не удалось открыть терминал Claude Code");
         const { address } = JSON.parse(result.stdout);
@@ -351,7 +357,11 @@ export default class Settings extends View {
     const accountRow = (p) => {
       const auth = this.claudeAuth.get(p.id);
       const isDef = defKey === accountKey(p.id);
-      const status = auth === true ? "Вход выполнен" : auth === false ? "Требуется вход" : auth === null ? "Статус недоступен" : "Проверяю вход…";
+      const exp = this.claudeExpires.get(p.id);
+      const left = exp ? exp - Date.now() : Infinity;
+      const relogin = auth === false || left < 2 * 86400000;
+      const until = exp ? `${new Date(exp).getDate()} ${["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"][new Date(exp).getMonth()]}` : null;
+      const status = auth === true ? (until ? `Вход до ${until}` : "Вход выполнен") : auth === false ? "Требуется вход" : auth === null ? "Статус недоступен" : "Проверяю вход…";
       const editing = this.claudeEditing === p.id;
       return h_flex().id(`claude-profile-${p.id}`).h(38).px(8).gap(8).items_center()
         .child(image(`${ICONS}/claude.svg`).size(14).flex_none())
@@ -360,9 +370,14 @@ export default class Settings extends View {
           (cx) => this.save((c) => { c.claudeDefault = accountKey(p.id); }, cx), false, 22)))
         .child(div().flex_1().min_w(0).child(editing ? accountInput(this.claudeRename) : div().truncate().tooltip(p.name).child(p.name)))
         .child(h_flex().w(120).flex_none().justify_end().items_center()
-          .child(p.id && auth === false
-            ? chip(`login-${p.id}`, this.claudeOpening === p.id ? "Открываю…" : "Войти", "Открыть вход в Claude Code", (cx) => this.addClaude(cx, p))
-            : div().text_size(12).text_color(t.muted).child(status)))
+          .child(relogin
+            ? chip(`login-${p.id || "primary"}`, this.claudeOpening === p.id ? "Открываю…" : auth === false ? "Войти" : `Войти до ${until}`,
+              auth === false ? "Вход истёк или не выполнен: открыть вход в Claude Code" : "Вход скоро истечёт и не продлевается сам: войти заново", (cx) => this.addClaude(cx, p))
+            : auth === true
+              ? h_flex().id(`relogin-${p.id || "primary"}`).h(24).px(6).rounded(6).items_center().cursor_pointer().text_size(12).text_color(t.muted)
+                .hover((st) => st.bg(t.hover)).tooltip("Вход Claude живёт ограниченный срок. Клик — войти заново (например, если чат пишет «login reached its time limit»)")
+                .on_click((_e, cx) => this.addClaude(cx, p)).child(this.claudeOpening === p.id ? "Открываю…" : status)
+              : div().text_size(12).text_color(t.muted).child(status)))
         .children(editing ? [
           btn(`claude-save-${p.id}`, icon("check"), "Сохранить название", (cx) => this.renameClaude(cx)),
           btn(`claude-cancel-${p.id}`, icon("x"), "Отменить переименование", (cx) => this.editClaude(null, cx)),
