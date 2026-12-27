@@ -967,8 +967,14 @@ export default class HerdrChat extends View {
   }
 
   abort(cx) {
+    // ygg: стоп с очередью — ход прерывается, очередь уходит сразу (как «прямо сейчас»): иначе картинка из очереди
+    // молча уезжала чипом в поле ввода и «нихуя не происходило» (пользователь, 27.12.2026). Черновик в поле — не отправляем.
+    const draft = Boolean(this.composer.value.trim() || this.composer.chips.length);
     this.fire("abort", {}, cx, (d, cx) => {
       this.restoreQueuedDraft(d);
+      const queued = (d?.restored ?? []).some(Boolean) || (d?.restoredImages ?? []).length > 0;
+      if (queued && !draft) { this.flash("Остановил ход и отправил сообщение из очереди", cx); this.send(cx); }
+      else if (queued) this.flash("Остановил ход; сообщение из очереди — в поле ввода вместе с черновиком", cx);
       this.composer.focus();
       cx.notify();
     });
