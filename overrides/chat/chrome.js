@@ -5,7 +5,7 @@
 // Extension-agnostic: statuses and widgets are shown by key, as sent.
 
 import { modeLook } from "./modes.js";
-import { div, svg } from "gpui-kit";
+import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { MOD, alpha, count, icon, money, providerIcon, spans, spansText, unwrapHc } from "./util.js";
 import { withKey } from "./shortcuts.js";
@@ -236,14 +236,16 @@ export const oneLine = (x) => String(x ?? "").replace(/<!--[\s\S]*?-->/g, "")
 
 export function queueChips(v, s, t) {
   const q = s.queue ?? {};
-  const lane = (kind, texts, ids, removable, from, color, iconName, title) => {
+  const lane = (kind, texts, ids, removable, from, color, iconName, title, imgs) => {
     if (!texts?.length) return null;
     const rows = texts.map((x, i) => {
       const id = ids?.[i] ?? null;
       const can = Boolean(id && removable?.[i]);
       const env = unwrapHc(x);
       const who = from?.[i] ?? env.from;
-      const text = oneLine(env.from ? env.text : x);
+      // ygg: картинки сообщения — миниатюрами в строке; без текста строка была пустой (пользователь, 28.12.2026).
+      const pics = imgs?.[i] ?? [];
+      const text = oneLine(env.from ? env.text : x) || (pics.length ? (pics.length === 1 ? "Картинка" : `Картинки: ${pics.length}`) : "");
       const btn = (name, tip, what) => div().id(`queued-${name}-${kind}-${i}`).flex_none().p(3).rounded(5).cursor_pointer().text_color(t.dim)
         .hover((st) => st.text_color(t.foreground).bg(t.hover)).tooltip(tip)
         .on_click((_e, cx) => { cx.stop_propagation(); v.control(`queue:${what}:${id}`, cx); })
@@ -253,6 +255,7 @@ export function queueChips(v, s, t) {
         .when(can, (e) => e.cursor_pointer().hover((st) => st.bg(alpha(color, 0.1))).tooltip("Click to edit it in the composer")
           .on_click((_e, cx) => v.control(`queue:edit:${id}`, cx)))
         .when(Boolean(who), (e) => e.child(div().flex_none().text_color(t.dim).child(`Report from ${who}`)))
+        .children(pics.slice(0, 4).map((p, k) => { const th = v.thumb?.(p); return th ? image(th).size(22).rounded(4).flex_none() : div().size(22).rounded(4).bg(t.hover).flex_none().flex().items_center().justify_center().child(icon("image", 11).text_color(t.dim)); }))
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(text))
         .when(can, (e) => e
           .child(btn("now", "Interrupt & send now: stops the current step (a running command or subagent) and sends this", "now"))
@@ -264,8 +267,8 @@ export function queueChips(v, s, t) {
         .child(icon(iconName, 11)).child(div().child(title)).child(div().text_color(t.dim).child(texts.length > 1 ? `· ${texts.length}` : "")))
       .children(rows);
   };
-  const steer = lane("steer", q.steering, q.steeringIds, q.steeringRemovable, q.steeringFrom, t.ansi4, "corner-up-right", "Steer: next turn");
-  const follow = lane("followUp", q.followUp, q.followUpIds, q.followUpRemovable, q.followUpFrom, t.ansi3, "clock", "Follow-up: after this run");
+  const steer = lane("steer", q.steering, q.steeringIds, q.steeringRemovable, q.steeringFrom, t.ansi4, "corner-up-right", "Steer: next turn", q.steeringImages);
+  const follow = lane("followUp", q.followUp, q.followUpIds, q.followUpRemovable, q.followUpFrom, t.ansi3, "clock", "Follow-up: after this run", q.followUpImages);
   if (!steer && !follow) return null;
   return v_flex().w_full().gap(6).children([steer, follow].filter(Boolean));
 }
