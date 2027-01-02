@@ -99,11 +99,21 @@ export class Timeline {
     } else {
       // место на экране держит якорь — нижний край первой видимой строки: top — от него, а не наоборот
       const ai = this.anchor ? items.findIndex((x) => x.id === this.anchor.id) : -1;
-      if (ai >= 0) this.top = offs[ai] + this.h(items[ai]) - this.anchor.y;
+      if (ai >= 0) this.top = this.anchor.top ? offs[ai] - this.anchor.y : offs[ai] + this.h(items[ai]) - this.anchor.y;
       this.top = Math.max(0, Math.min(this.top, total - this.viewH));
       let i = 0;
       while (i < items.length && offs[i] + this.h(items[i]) < this.top - OVERSCAN) i++;
       while (i < items.length && offs[i] < this.top + this.viewH + OVERSCAN) rows.push(i++);
+      // ygg: в самом верху ленты первая строка рисуется верхом к краю, якорь — её ВЕРХНИЙ край. Иначе строка, измеренная
+      // меньше настоящей (обрезанная сверху TextView меряет только видимый кусок), вылезала за верх низом к якорю, а
+      // top уже 0 — дальше не прокрутить, и начало первого сообщения не увидеть никогда (пользователь, 03.01.2027:
+      // «почему не могу выше проскролить»). Верх строки у края не зависит от её высоты: подросла — растёт вниз.
+      if (this.top <= 0 && rows[0] === 0) {
+        this.anchor = { id: items[0].id, y: 0, top: true };
+        place = (e, measured) => e.child(v_flex().absolute().left(0).right(0).top(0).children(rows.map((k) => measured(items[k]))));
+      }
+    }
+    if (!place) {
       // новый якорь — первая строка, видная хотя бы краем
       const a = rows.find((k) => offs[k] + this.h(items[k]) > this.top) ?? rows[0];
       this.anchor = a === undefined ? null : { id: items[a].id, y: offs[a] + this.h(items[a]) - this.top };
