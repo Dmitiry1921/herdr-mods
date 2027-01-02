@@ -443,8 +443,11 @@ export class Composer {
     const working = c.working;
     const typed = Boolean(this.value.trim() || this.chips.length || this.quotes.length);
     // Цитаты как у Claude: строка со стрелкой ответа, цитата в кавычках, «С ответом», если ответ уже написан, и ×.
+    // ygg: клик по строке — окошко с ответом на эту цитату, поправить или дописать (main.js editQuote)
     const quotes = this.quotes.map((q, i) => h_flex().id(`quote-${i}`).h(34).px(10).gap(8).items_center().rounded(10).bg(alpha(t.foreground, 0.05))
-      .text_size(13).text_color(t.muted)
+      .text_size(13).text_color(t.muted).cursor_pointer().hover((s) => s.bg(alpha(t.foreground, 0.09)))
+      .tooltip(q.reply ? "Изменить ответ. Клик — окошко с ответом" : "Ответить на цитату. Клик — окошко для ответа")
+      .on_click((_e, cx) => c.editQuote?.(i, cx))
       .child(icon("reply", 14))
       .child(div().flex_1().min_w(0).truncate().child(`«${q.text.replace(/\s+/g, " ")}»`))
       .when(Boolean(q.reply), (e) => e.child(div().id(`quote-r-${i}`).flex_none().px(8).py(2).rounded(8).bg(alpha(t.foreground, 0.08)).text_size(12)

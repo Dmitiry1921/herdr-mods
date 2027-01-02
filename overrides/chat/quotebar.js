@@ -44,7 +44,8 @@ export class QuoteBar {
     // Поле с одной строки растёт по тексту до 4, дальше прокрутка (окно Herdr не растёт — под 4 строки оно и рассчитано). Enter — добавить (composer.js, HerdrQuoteBox).
     this.input = TextareaState.new({ placeholder: "Ответ на этот кусок" });
     this.input.set_auto_grow(1, 4);
-    if (draftOf(p)) this.setText(draftOf(p));
+    // ygg: правка цитаты из поля ввода (composer.js, клик по строке цитаты): в поле — уже написанный ответ
+    if (draftOf(p) || p.reply) this.setText(draftOf(p) || p.reply);
     this.input.on("change", () => saveDraft(this.p, this.input.value()));
     cx.spawn(async (cx) => { await cx.sleep(30); this.input.focus(); if (p.dictate) this.dictate(cx); });
   }
@@ -54,7 +55,7 @@ export class QuoteBar {
   // Enter в окошке «ничего не делал», цитата появлялась со вторым выделением (пользователь, 08.12.2026). Файл чат
   // читает сам, пока ждёт ответа. Окно закрывается, когда файл записан.
   send(reply) {
-    const cmd = { chat: this.p.chat, text: this.p.text, reply, n: Date.now() };
+    const cmd = { chat: this.p.chat, text: this.p.text, reply, n: Date.now(), ...(this.p.edit != null ? { edit: this.p.edit } : {}) };
     setShared("ygg.quoteCmd", cmd);
     const file = quoteCmdFile(this.p.chat);
     fs.mkdir(file.slice(0, file.lastIndexOf("/")), { recursive: true })
@@ -77,7 +78,7 @@ export class QuoteBar {
   submit(cx) {
     if (this.dict) { this.after = true; this.stop(cx); return; } // дораспознать хвост и потом добавить
     const reply = this.input.value().trim();
-    if (reply) this.send(reply);
+    if (reply || this.p.edit != null) this.send(reply); // правка: пустой ответ — убрать ответ, цитата остаётся
   }
 
   stop(cx) {
@@ -154,6 +155,6 @@ export class QuoteBar {
         .child(btn("q-dict", rec ? "Остановить запись. Клик — дораспознать" : "Надиктовать ответ. Клик — запись", (cx) => this.dictate(cx))
           .text_color(rec ? t.ansi1 ?? t.foreground : t.muted)
           .child(busy ? spinner(14, t.muted) : icon(rec ? "square" : "mic", rec ? 11 : 15))))
-      .child(div().text_size(11.5).text_color(t.dim).child(warm ? "Включаю микрофон: говори после звука" : rec || busy ? "Говори; Enter — дораспознать и добавить" : "Enter — добавить к сообщению, ответы уйдут вместе"));
+      .child(div().text_size(11.5).text_color(t.dim).child(warm ? "Включаю микрофон: говори после звука" : rec || busy ? "Говори; Enter — дораспознать и добавить" : (p.edit != null ? "Enter — сохранить ответ; пусто — цитата без ответа" : "Enter — добавить к сообщению, ответы уйдут вместе")));
   }
 }

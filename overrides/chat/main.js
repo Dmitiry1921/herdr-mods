@@ -45,7 +45,7 @@ import { lineOf, planProgress, row, samePlan } from "./cards.js";
 import { buildRows, cardLive, defaultOpen, groupCards } from "./rows.js";
 import { space } from "./space.js";
 import { setOnSelect } from "./rich.js";
-import { BAR, QuoteBar, quoteCmdFile } from "./quotebar.js";
+import { BAR, BOX, QuoteBar, quoteCmdFile } from "./quotebar.js";
 import { branchChip, emptyState, footerControls, planStrip, queueChips, queueLabels, widgetTray } from "./chrome.js";
 import { openFile } from "./files.js";
 import { Composer, unquote } from "./composer.js";
@@ -1880,6 +1880,17 @@ export default class HerdrChat extends View {
       for (const ms of [16, 120]) { await cx.sleep(ms); setShared("ygg.quoteTick", Date.now()); }
     });
   }
+  // ygg: клик по цитате над полем ввода — то же окошко, что «Ответить», с уже написанным ответом: поправить его
+  // (пользователь, 03.01.2027: «как тут редактировать уже цитаты эти?»). Enter меняет ответ этой цитаты (takeQuote).
+  editQuote(i, cx) {
+    const q = this.composer.quotes[i];
+    if (!q) return;
+    if (this.quoteOverlay) closeOverlay(this.quoteOverlay);
+    this.quoteOverlay = openOverlay({ mod: MOD, kind: "popup", width: BOX.w, height: BOX.h, at: "pointer",
+      props: { quoteBar: { chat: this.chat, text: q.text, at: "pointer", box: true, edit: i, reply: q.reply } } });
+    this.quoteWatchUntil = Date.now() + 3600000;
+    cx.spawn(async (cx) => { for (const ms of [16, 120]) { await cx.sleep(ms); setShared("ygg.quoteTick", Date.now()); } });
+  }
   // Команду из окошка цитаты читает и из файла (quotebar.js send), пока окошко открывали за последний час.
   pollQuoteFile(cx) {
     // ygg: всегда, а не только пока этот экземпляр чата открывал окошко: после перезагрузки мода он про окошко не знал,
@@ -1900,6 +1911,11 @@ export default class HerdrChat extends View {
     // ответ забран — черновик окошка цитаты больше не нужен (quotebar.js draftKey)
     const drafts = { ...(shared("ygg.quoteDrafts") ?? {}) };
     if (delete drafts[`${cmd.chat}:${String(cmd.text ?? "").slice(0, 300)}`]) setShared("ygg.quoteDrafts", drafts);
+    // ygg: правка ответа на цитату, что уже в поле ввода (editQuote): меняем её ответ, а не добавляем вторую
+    if (cmd.edit != null) {
+      const q = this.composer.quotes[cmd.edit]?.text === cmd.text ? this.composer.quotes[cmd.edit] : this.composer.quotes.find((x) => x.text === cmd.text);
+      if (q) { q.reply = String(cmd.reply ?? "").trim(); this.composer.focus(); cx.notify(); return; }
+    }
     cx.spawn(async (cx) => {
       this.quote(cmd.text, cx, true, cmd.reply);
       cx.notify();
